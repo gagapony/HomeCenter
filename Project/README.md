@@ -1,0 +1,275 @@
+# HomeCtl
+
+家庭中控的 LVGL 框架。同一份 C 代码：x86 桌面验证、aarch64 交叉编译、无图形界面（无 X11 / Wayland / SDL）。
+
+```
+   app/          主循环、参数、自检           ← 不认识“屏幕去哪儿了”
+     │
+   ui/           纯 lvgl：卡片堆叠、页面、面板  ← 不认识 json/socket/文件
+     │
+   hal/          screen(帧缓冲 + lvgl display) / input(触摸) / fs(路径)
+     │
+   output/       可选：帧缓冲给谁看
+     ├─ none     什么都不做（真机形态）
+     └─ web      浏览器投屏：http + websocket（唯一带 socket/线程的地方）
+```
+
+`hal/screen` 定义一个 `screen_output_t`（damage / tick / wants_full_refresh /
+shutdown）。app 只拿到这个结构体指针，UI 完全不知道有没有人在看屏幕。网页投屏是
+**编译期可关、运行期可选**的一个 output。
+
+零第三方运行依赖：libc + pthread + lvgl。没有 SDL / VNC / Xvfb。
+
+## 开发流程：compose 常驻，只 exec
+
+目录：
+
+```
+HomeCtl/
+├── compose.yml     # 开发容器 + 可部署镜像
+└── Project/        # 全部代码，整个目录挂到容器的 /work
+```
+
+镜像只在第一次 `up` 时构建，之后所有命令都是 exec 进同一个常驻容器；源码 bind
+mount，宿主机改完直接跑。
+
+```bash
+cd HomeCtl
+./dev.sh x86            # 编译（增量，0.5 秒）；容器没起会自动 up
+./dev.sh run            # 前台跑，Ctrl-C 只退 app
+./dev.sh run-bg         # 后台跑，打印访问地址，给平板/手机看
+./dev.sh logs           # 跟日志
+./dev.sh stop           # 停 app
+./dev.sh selftest       # x86 + arm64(qemu) + no-web
+./dev.sh shell          # 进容器 bash
+./dev.sh -- ls build    # 容器里执行任意命令
+./dev.sh up | down | rebuild | deploy | status
+```
+
+`dev.sh` 只是 `docker compose exec` 的薄包装，不会重建镜像；等价手写：
+`docker compose exec dev ./build.sh x86`。
+
+容器内 10800-10810 已映射到本机，所以打开 `http://<本机IP>:10800/`（不是
+localhost），局域网设备直接访问。换端口：`PORT=10805 docker compose exec dev ./build.sh run-bg`。
+
+改了 Dockerfile 才需要重建镜像：`docker compose build dev && docker compose up -d`。
+
+## 容器内命令（Project/build.sh）
+
+| 命令 | 作用 |
+|------|------|
+| `x86` / `arm64` / `noweb` / `both` / `all` | 编译到 `build/<名字>` |
+| `run [--w N --h N ...]` | 编译 x86 并前台运行 |
+| `run-bg [args]` | 编译 x86 并后台运行，日志 `build/run.log` |
+| `logs` / `stop` | 跟日志 / 停 app |
+| `selftest` | x86 + aarch64(qemu) + no-web 自检 |
+| `clean` | 删 `build/` |
+
+环境变量：`PORT`（默认 10800）`JOBS`，以及给 app 的 `HOMECTL_W` `HOMECTL_H`
+`HOMECTL_DISPLAY` `HOMECTL_ASSETS` `HOMECTL_FONT`。
+
+## 工程结构（分层）
+
+```
+src/main.c                  解析参数，交给 app
+src/app/                    config（env/命令行）、app（主循环 + 组合根）、selftest
+src/hal/                    screen(帧缓冲+lvgl display)、input(触摸)、fs(路径)
+src/output/                 可选的屏幕输出：none / web/*（http+ws）
+src/ui/core/                与页面无关的 UI 基建：
+  theme.{c,h}                 全部视觉参数 CFG（尺寸比例、颜色、字体）、lvgl 主题
+  widgets.{c,h}               label/row/col/button_ex/icon_button/bar/dot/panel/slider/switch
+  sheet.{c,h}                 模态弹窗（标题 + 内容 builder）
+  page.h                      ui_page_t 页面契约
+  deck.{c,h}                  卡片堆叠、手势、底部整条、标题栏（标题 + 副标题 + 齿轮）
+  status_bar.{c,h}            顶部状态栏（时间 / wifi / 电量）
+  shell.{c,h}                 ui_shell_init：theme + deck + status bar
+  ui.h                        页面只需要 include 这一个
+src/ai/                     助手服务层（纯 C，不碰 lvgl）：
+  ai_state.{c,h}              待机/聆听/思考/说话 状态机 + 订阅回调
+  ai_client.{c,h}             bridge 的 HTTP 客户端（后台线程 + 主循环取结果）
+src/ui/pages/<name>/        每个页面一个独立组（一个 CMake 静态库目标）：
+  image/                      智能家居 / 软路由 / 设置（图片占位页）
+  printer/                    3D 打印机（控件绘制）：printer_page.c + printer_sheets.c
+  ai/                         AI 助手：ai_page.c + ai_pet.c + ai_weather.c
+services/bridge/bridge.py   小禾 bridge（家里服务器，Python 标准库）
+```
+
+依赖方向只能往下，不能回头：
+
+```
+main ─▶ app ─┬─▶ ui/pages/<name> ─▶ ui/core ─▶ lvgl
+             ├─▶ hal ─▶ lvgl / 宿主
+             └─▶ output ─▶ hal/screen + (可选) socket/线程
+```
+
+- 一个页面组对外**只暴露一个符号**：`extern const ui_page_t page_xxx;`，其余全是
+  文件内 `static`；页面只 include `ui/core/ui.h`，碰不到别的页面、`hal`、`output`。
+- 页面契约 `ui_page_t { title, subtitle, image, build, settings }`：`build`（控件）
+  或 `image`（图片）二选一；`settings` 就是标题栏右侧齿轮打开的面板，由 deck 统一
+  画在同一位置，NULL 则不显示齿轮。
+- 谁有哪些页由 `src/app/app.c`（组合根）列出来，deck 只认 `ui_page_t`。
+- deck（卡片/手势/标题栏）和状态栏属于 core，页面不重复实现导航和 chrome。
+
+## 网页投屏是可选项
+## 网页投屏是可选项
+
+编译期关掉 —— 没有 socket、没有 http、不创建任何线程（pthread 只用于触摸队列的锁）：
+
+```bash
+docker compose exec dev ./build.sh noweb    # 等价 -DHOMECTL_WITH_WEB=OFF
+docker compose exec dev ./build/noweb/homectl --selftest
+```
+
+运行期选择：`--display web|none`（`HOMECTL_DISPLAY`），`--port 0` 等同关闭。
+
+`./build.sh selftest` 会把 no-web 版本也编译并跑一遍，防止耦合偷偷长回来。
+
+投屏协议（`output/web/web.c` 顶部注释）：服务端先发 `{"w":800,"h":480}`，之后
+`type=1 | u16 x | u16 y | u16 w | u16 h | RGB565 小端像素` 的脏矩形；浏览器回传
+`type=1 | u16 x | u16 y | u8 pressed`。最多同时 4 个观众（多个标签页/平板），
+  同一帧广播给所有人；跟不上的观众会被断开，自己在 0.8 秒后重连。
+
+## 屏幕尺寸全部参数化
+
+没有写死像素，全部由 `w/h` 按比例算，集中在 `src/ui/ui.c: ui_cfg_init()`：
+
+| 参数 | 取值 | 说明 |
+|------|------|------|
+| `deck_scale` | 横屏 `0.62`，竖屏 `0.80` | 拖动时页面缩成多大（静止 1.0 满屏） |
+| `step` | `0.78 * deck 宽` | 相邻页面中心距（小于卡片宽，两侧被中间盖住） |
+| `side_scale` / `side_opa` | `220/256` / `190/255` | 更远页面的缩放/透明度 |
+| `zoom_ms` / `zoom_out_ms` | 140 / `anim_ms`(300) | 缩成卡片 / 松开时放大回满屏（与吸附同时开始） |
+| `radius` `pad` `gap` | `0.035/0.035/0.02 × min(w,h)` | 圆角/内边距/间距 |
+| `strip_*` | 宽 `0.55*w`，厚 `0.012*h`，触摸带 `0.15*h` | 底部整条 |
+| `swipe_px` / `drag_px` / `anim_ms` | `0.055*w` / `0.9*deck 宽` / 300 | 翻页阈值 / 一页的拖动距离 / 松手吸附时长 |
+| 字体 | 标题 `0.05`，正文 `0.034`，小字 `0.029` × `min(w,h)` | 运行时 TTF |
+
+```bash
+docker compose exec dev ./build.sh run --w 1280 --h 800
+docker compose exec dev ./build.sh run --w 480  --h 800
+```
+
+## AI 助手页（第 4 页）
+
+```
+├ AI 助手                                          小禾小禾  ⚙ ┤
+│ ┌ 晴 24°C            杭州 / 东南风 2 级 ┐ ┌──────────────┐ │
+│ │ 明天 26° / 17°             湿度 48%  │ │   小宠物      │ │
+│ └──────────────────────────────────────┘ │  (待机/聆听/  │ │
+│ ┌ 17:56                    12月14日 周一 ┐ │   思考/说话)  │ │
+│ │ 下午好                                │ │  💬 回答气泡  │ │
+│ └──────────────────────────────────────┘ └──────────────┘ │
+│ ┌ ● 正在回答... ─────────────────────────────────────────┐ │
+└────────────────────────────────────────────────────────────┘
+```
+
+- 左列：天气卡 + 大时钟卡（问候语随时段变化）；右列：矢量小宠物（`ai_pet.c`，眨眼/
+  聆听竖眼/思考眯眼/说话张嘴）+ 回答气泡；底部：唤醒语音条，颜色跟随状态。
+- 状态机在 `src/ai/ai_state`，页面只订阅；`ai/ai_client` 负责问 bridge。
+- **仿真里点宠物 = 说了一句「小禾小禾…」**（顺序轮流用 3 个示例问题：打印剩余时间、
+  关客厅灯、关打印机灯）。时序：唤醒 → 聆听 1.2s（模拟 VAD 说完）→ 思考 + 问 bridge →
+  气泡显示回答并播报 ~2-4s → 回到待机。
+- 齿轮 → 助手设置（唤醒词 / 城市 / bridge 地址）。天气和时钟是演示数据。
+
+## 小禾 bridge（家里服务器）
+
+```bash
+./dev.sh bridge          # docker compose --profile ai up -d bridge（mock 模式，8787）
+# 或直接：python3 Project/services/bridge/bridge.py
+
+curl -s localhost:8787/health
+curl -s localhost:8787/ask -H 'Content-Type: application/json' \
+     -d '{"text":"小禾小禾，还有多久打印完"}'
+```
+
+- 真环境：`HA_URL` + `HA_TOKEN`（米家、打印机都在 HA 里，只接一个 HA 适配器）、
+  `DEEPSEEK_API_KEY`（tool-calling 兜底）、`ASR_URL`/`ASR_KEY`（`/listen` 转写）。
+- 意图路由：**热词规则优先**（打印剩余时间读 `sensor.*剩余/进度*`；开关设备按实体名
+  模糊匹配 → `POST /api/services/<domain>/<turn_on|turn_off>`），匹配不到才把实体表
+  + 问题交给 DeepSeek 调 `ha_control` / `ha_read_state`，执行后再组织回答。
+- 面板侧通过 `HOMECTL_BRIDGE`（compose 里默认 `http://host.docker.internal:8787`）连接；
+  bridge 没起时气泡给出离线示例回答，不会卡住。
+- 离线单测：`python3 Project/services/bridge/test_bridge.py`（伪造实体表验证规则层）。
+
+## 交互
+
+- 顶部状态栏常驻：左边时间（跟随系统/宿主机时区），右边 wifi 图标 + 电池图标 + 电量百分比。
+  电量和 wifi 目前是占位值，后端将来调 `status_bar_set_battery(pct, charging)` /
+  `status_bar_set_wifi(connected)` 更新；`CFG.bar_h` 控制高度（`h*0.055`）。
+- **静止**：当前页满屏（在状态栏下面），没有邻居、没有底部条。
+- **一拖动**：页面缩成卡片，左右相邻页滑入、缩小、被中间页盖住，底部细条淡入。
+- **堆叠顺序固定**：索引大的页永远压在索引小的页上面（右压左），拖动过程中不会因为
+  手指在中间小幅左右移动而换谁在上面；两侧更远的页会随 deck 收起而快速淡出。
+- 中部左右滑：上一页 / 下一页，实时跟手；松手吸附后放大回满屏。
+- 屏幕最底部 15%：在所有页面间连续切换（左端→右端 = 第一页→最后一页）。
+- 点击：页面图片会弹面板（真实控件的落点）；以后加开关/滑块时，按在控件上不会被拖走。
+
+## 页面内容
+
+每个页面是一个 `ui_page_t`（见 `src/ui/core/page.h`）：有 `build` 就用 lvgl 控件画，
+否则显示 `image` 指定的图片（按 `LV_IMAGE_ALIGN_CONTAIN` 缩放进卡片，png/jpg 都支持，
+换图不用编译：直接覆盖 `assets/pageN.png`）。
+
+**第 2 页（3D 打印机）** 是控件绘制，布局移植自
+[KSDIY-F101](https://github.com/Kevincoooool/KSDIY-F101) 的 Bambu 面板
+（`Pages/Home/HomeView.c` 横屏布局 + `Pages/Print` + `Pages/Control`，Apache-2.0，
+抬头有注明）：
+
+```
+┌ X1 Carbon      ┐ ┌ 当前打印 ................. [实时监控] ┐
+│ ● 在线  打印中  │ │ [缩略图] benchy_v2.3mf              │
+│   打印机图      │ │          42%            剩余 3h 12m │
+│ 01P00A1234...  │ │          [============------]       │
+│ [局域网 / mqtts]│ │          第 84 / 210 层 / PLA 灰    │
+└────────────────┘ ├ 喷头 210°C ┬ 热床 60°C ┬ 腔体 35°C ┤
+                   └ 相机 存储 控制 耗材 设置 ───────────┘
+```
+
+- 数据目前是静态演示值，还没接打印机；点击已经通了：**控制** → 暂停/继续/取消 +
+  速度档（静音/标准/运动/狂暴）会改页面状态；**实时监控**/缩略图 → 打印参数；
+  **标题栏齿轮** 或 **局域网** → 打印机设置（地址/SN/机型/固件）。
+- 机型插画位目前是占位图标（KSDIY 的机型 PNG 头文件不在它的公开快照里），
+  有图后丢进 `assets/` 用 `lv_image` 替换 `page_printer.c` 里的 `pic` 即可。
+- 颜色用的是本项目的主题色（蓝）；要换成 KSDIY 的绿，在 `ui_cfg_init()` 里把
+  `accent` 改成 `0x00AE42`、`card_bg` 改成 `0x232323` 就行。
+
+## 字体
+
+默认 lvgl 自带 `SourceHanSansSC` 子集（字形不全）。有 TTF 时（`HOMECTL_FONT`，
+或 `/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf`）按屏幕比例渲染任意
+中文，拉丁/数字用 montserrat 兜底。量产建议用 `lv_font_conv` 只嵌用到的字。
+
+## 验证
+
+```bash
+docker compose exec dev ./build.sh selftest   # 断言满屏/卡片视图/翻页/底部整条
+python3 scripts/ws_probe.py --url ws://127.0.0.1:10800/ws --png /tmp/shot.png
+python3 scripts/ws_probe.py --png /tmp/mid.png --hold --drag 0.8,0.5,0.45,0.5
+# --hold 保持手指按下不放，用来截“拖动中”的卡片视图
+```
+
+## 部署镜像
+
+```bash
+docker compose --profile deploy up -d --build app   # 只带 libc + 字体 + assets，约 141MB
+# 或
+docker run -d -p 10800:10800 homectl
+```
+
+## 已知限制
+
+- 语音链路目前只实现到“状态机 + bridge（文字）+ 模拟唤醒”：真机的本地唤醒词
+  （sherpa-onnx KWS）、ALSA 录音/播放、VAD、500ms 预录缓冲、ASR/TTS 都还没接
+  （`hal/wake`、`hal/audio` 预留；仿真用点宠物代替唤醒）。
+- HA 实体清单现在按 `HA_DOMAINS` 过滤 `/api/states`，还没改成 HA Assist 的
+  “已暴露实体”清单（`homeassistant/expose_entity/list`）。
+- 中文别名匹配是简单的字符重合度；"客厅的灯" 这类依赖实体 friendly_name 里有
+  “客厅”“灯”，后续要加别名表/区域（area）信息。
+
+- 帧率不封顶：动画期间 800x480 约 20MB/s，局域网够，2.4G Wi-Fi 会卡；要上公网再加
+  fps 上限或 JPEG。
+- 单点触控；最多 4 个观众（超出时回收最早的连接）。
+- 真机：把 `hal/screen.c` 换成 DRM/fbdev/SPI 屏驱动，`hal/input.c` 换成触摸驱动，
+  `--display none` 就行，UI 不用动。
+- 页面图片运行时解码（方便迭代）；真机上建议预转 RGB565 二进制省 CPU 和内存。
+- 页面内容、HA/米家/打印机数据接入都还没做。

@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""小禾 bridge: the home-server side of the AI page.
+
+The panel only detects the wake word and uploads audio; this service does
+transcription, understands what to do (fast rules first, DeepSeek tool-calling
+second) and executes it through Home Assistant (where Mijia and the printer
+already live). Python stdlib only.
+
+  POST /ask     {"text": "..."}                -> {"reply": "...", "action": {...}}
+  POST /listen  (audio/wav bytes)              -> same, after ASR
+  GET  /health                                 -> {"ok": true, "mock": ..., "entities": n}
+
+env: BRIDGE_PORT, BRIDGE_MOCK, HA_URL, HA_TOKEN, DEEPSEEK_API_KEY,
+     DEEPSEEK_MODEL, DEEPSEEK_URL, ASR_URL, ASR_KEY, ASR_MODEL, HA_DOMAINS
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("BRIDGE_PORT", "8787"))
+MOCK = os.environ.get("BRIDGE_MOCK", "1" if not os.environ.get("HA_URL") else "0") not in ("0", "", "false")
+HA_URL = os.environ.get("HA_URL", "").rstrip("/")
+HA_TOKEN = os.environ.get("HA_TOKEN", "")
+DS_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
+DS_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
+DS_URL = os.environ.get("DEEPSEEK_URL", "https://api.deepseek.com/chat/completions")
+ASR_URL = os.environ.get("ASR_URL", "")
+ASR_KEY = os.environ.get("ASR_KEY", "")
+ASR_MODEL = os.environ.get("ASR_MODEL", "FunAudioLLM/SenseVoiceSmall")
+HA_DOMAINS = os.environ.get(
+    "HA_DOMAINS", "light,switch,fan,cover,climate,humidifier,media_player,lock,sensor,binary_sensor"
+).split(",")
+
+WAKE = re.compile(r"^(小禾小禾|小禾|你好小禾)[,，\s]*")
+
+# ---------------------------------------------------------------- home assistant
+
+
+def ha_call(path, method="GET", payload=None, timeout=6):
+    if not HA_URL:
+        raise RuntimeError("HA_URL not configured")
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(HA_URL + path, data=data, method=method)
+    req.add_header("Authorization", f"Bearer {HA_TOKEN}")
+    req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        body = r.read().decode("utf-8", "replace")
+    return json.loads(body) if body else None
+
+
+_cache = {"at": 0.0, "items": []}
+
+
+def ha_entities(force=False):
+    """Flattened state list: [{entity_id, domain, name, state, unit}]."""
+    if not force and time.time() - _cache["at"] < 10 and _cache["items"]:
+        return _cache["items"]
+    out = []
+    try:
+        states = ha_call("/api/states") or []
+    except Exception as e:  # noqa: BLE001 - reported to the panel as "unavailable"
+        log(f"ha states failed: {e}")
+        return _cache["items"]
+    for st in states:
+        eid = st.get("entity_id", "")
+        domain = eid.split(".")[0]
+        if domain not in HA_DOMAINS:
+            continue
+        attrs = st.get("attributes", {})
+        out.append(
+            {
+                "entity_id": eid,
+                "domain": domain,
+                "name": attrs.get("friendly_name") or eid,
+                "state": st.get("state", ""),
+                "unit": attrs.get("unit_of_measurement", ""),
+            }
+        )
+    _cache.update(at=time.time(), items=out)
+    return out
+
+
+def ha_exec(entity_id, action, value=None):
+    """on/off/toggle/set_value/set_temperature -> HA service call."""
+    domain = entity_id.split(".")[0]
+    data = {"entity_id": entity_id}
+    if action == "on":
+        service = {"cover": "open_cover", "lock": "unlock"}.get(domain, "turn_on")
+    elif action == "off":
+        service = {"cover": "close_cover", "lock": "lock"}.get(domain, "turn_off")
+    elif action == "toggle":
+        service = "toggle"
+    elif action == "set_temperature":
+        service = "set_temperature"
+        data["temperature"] = value
+    elif action == "set_brightness":
+        service = "turn_on"
+        data["brightness_pct"] = value
+    else:
+        return {"ok": False, "error": f"unknown action {action}"}
+    try:
+        ha_call(f"/api/services/{domain}/{service}", "POST", data)
+        return {"ok": True, "entity_id": entity_id, "service": f"{domain}.{service}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+
+
+# ---------------------------------------------------------------- fast rules
+
+
+def _tokens(text):
+    text = re.sub(r"[的个一下]", "", text)
+    return [c for c in text if c.strip()]
+
+
+def _match_entity(target):
+    """Best entity for a Chinese target phrase like '客厅的灯' / '打印机的灯'."""
+    toks = _tokens(target)
+    if not toks:
+        return None
+    best, best_score = None, 0.0
+    for e in ha_entities():
+        if e["domain"] in ("sensor", "binary_sensor"):
+            continue
+        hay = e["name"] + " " + e["entity_id"]
+        hit = sum(1 for t in set(toks) if t in hay)
+        score = hit / len(set(toks))
+        if score > best_score:
+            best, best_score = e, score
+    return best if best_score >= 0.6 else None
+
+
+ON = ("打开", "开启", "开一下", "开")
+OFF = ("关掉", "关闭", "关一下", "关")
+VERBS = sorted(ON + OFF, key=len, reverse=True)
+VERB_RE = "|".join(VERBS)
+
+
+def fast_intent(text):
+    """Common commands handled without an LLM round trip. Returns (reply, action)."""
+    t = WAKE.sub("", text).strip()
+    if MOCK and not HA_URL:
+        if ("打印" in t) and any(k in t for k in ("多久", "还剩", "还要", "进度")):
+            return "还有 3 小时 12 分钟，已完成 42%。", None
+        if "打印机" in t and "灯" in t and any(v in t for v in OFF):
+            return "已关掉打印机的灯。", {"entity": "switch.printer_light", "action": "off"}
+        if "客厅" in t and any(v in t for v in OFF):
+            return "已关闭客厅灯。", {"entity": "light.living_room", "action": "off"}
+        if any(v in t for v in OFF) and "灯" in t:
+            return "已关闭灯。", {"entity": "light.demo", "action": "off"}
+        return None
+
+    # "还有多久打印完" / "打印还要多久" -> read a printer sensor
+    if "打印" in t and any(k in t for k in ("多久", "还剩", "还要", "进度", "几%")):
+        cands = [
+            e
+            for e in ha_entities()
+            if e["domain"] == "sensor" and ("打印" in e["name"] or "print" in e["entity_id"])
+        ]
+        rem = [e for e in cands if any(k in e["name"] + e["entity_id"] for k in ("剩余", "remain", "end"))]
+        prog = [e for e in cands if any(k in e["name"].lower() + e["entity_id"] for k in ("进度", "progress", "percent", "%"))]
+        if rem or prog:
+            parts = []
+            if prog:
+                parts.append(f"已完成 {prog[0]['state']}{prog[0]['unit']}")
+            if rem:
+                parts.append(f"还剩 {rem[0]['state']}{rem[0]['unit']}")
+            return "，".join(parts) + "。", None
+
+    # on / off: verb first ("帮我关掉客厅的灯") or target first ("把客厅灯关掉")
+    m = re.search(rf"(?:帮我|请)?({VERB_RE})(.+)$", t) or re.search(
+        rf"(?:帮我把|把)?(.+?)({VERB_RE})$", t
+    )
+    if m:
+        if m.group(1) in OFF:
+            verb, target = "off", m.group(2)
+        elif m.group(2) in OFF:
+            verb, target = "off", m.group(1)
+        elif m.group(2) in ON:
+            verb, target = "on", m.group(1)
+        else:
+            verb, target = "on", m.group(2)
+        ent = _match_entity(target)
+        if ent:
+            res = ha_exec(ent["entity_id"], verb)
+            if res.get("ok"):
+                name = ent["name"]
+                return (f"已{'关闭' if verb == 'off' else '打开'}{name}。",
+                        {"entity": ent["entity_id"], "action": verb})
+    return None
+
+
+# ---------------------------------------------------------------- deepseek
+
+
+def ds_chat(messages, tools=None):
+    payload = {"model": DS_MODEL, "messages": messages, "temperature": 0.2}
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+    req = urllib.request.Request(DS_URL, data=json.dumps(payload).encode(), method="POST")
+    req.add_header("Authorization", f"Bearer {DS_KEY}")
+    req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=25) as r:
+        return json.loads(r.read().decode())
+
+
+def llm_tools():
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "ha_control",
+                "description": "控制 Home Assistant 里的设备（灯/开关/风扇/空调/窗帘等）",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "entity_id": {"type": "string", "description": "来自实体列表的 entity_id"},
+                        "action": {
+                            "type": "string",
+                            "enum": ["on", "off", "toggle", "set_brightness", "set_temperature"],
+                        },
+                        "value": {"type": "number", "description": "亮度百分比或目标温度"},
+                    },
+                    "required": ["entity_id", "action"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "ha_read_state",
+                "description": "读取一个实体的当前状态（如打印剩余时间）",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"entity_id": {"type": "string"}},
+                    "required": ["entity_id"],
+                },
+            },
+        },
+    ]
+
+
+def llm_ask(text):
+    ents = ha_entities()
+    lines = [f"{e['entity_id']} | {e['name']} | {e['state']}{e['unit']}" for e in ents[:120]]
+    system = (
+        "你是家里的语音助手小禾，回答简短自然，控制在 30 字以内。"
+        "需要控制设备或查询状态时必须调用工具；entity_id 只能从下面的列表里选。\n"
+        "实体列表（entity_id | 名称 | 当前值）:\n" + "\n".join(lines)
+    )
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": text}]
+    action = None
+    for _ in range(4):
+        resp = ds_chat(messages, llm_tools())
+        msg = resp["choices"][0]["message"]
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            return msg.get("content", "").strip() or "好的。", action
+        messages.append(msg)
+        for c in calls:
+            fn = c["function"]["name"]
+            args = json.loads(c["function"].get("arguments") or "{}")
+            if fn == "ha_control":
+                res = ha_exec(args.get("entity_id", ""), args.get("action", ""), args.get("value"))
+                action = res
+            else:
+                eid = args.get("entity_id", "")
+                res = {"state": next((e["state"] for e in ents if e["entity_id"] == eid), "unknown")}
+            messages.append(
+                {"role": "tool", "tool_call_id": c["id"], "content": json.dumps(res, ensure_ascii=False)}
+            )
+    return "好的。", action
+
+
+def answer(text):
+    text = (text or "").strip()
+    if not text:
+        return "我没听清，再说一遍？", None
+    fast = fast_intent(text)
+    if fast:
+        return fast
+    if MOCK or not DS_KEY:
+        return f"（mock）收到：{WAKE.sub('', text)}", None
+    try:
+        return llm_ask(WAKE.sub("", text))
+    except Exception as e:  # noqa: BLE001
+        log(f"llm failed: {e}")
+        return "大脑开小差了，稍后再试。", None
+
+
+# ---------------------------------------------------------------- asr
+
+
+def transcribe(audio, content_type="audio/wav"):
+    if not ASR_URL:
+        raise RuntimeError("ASR_URL not configured")
+    boundary = "----homectlbridge"
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{ASR_MODEL}\r\n"
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n"
+        f"Content-Type: {content_type}\r\n\r\n"
+    ).encode() + audio + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(ASR_URL, data=body, method="POST")
+    if ASR_KEY:
+        req.add_header("Authorization", f"Bearer {ASR_KEY}")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        out = json.loads(r.read().decode())
+    return out.get("text", "")
+
+
+# ---------------------------------------------------------------- http
+
+
+def log(*a):
+    print("[bridge]", *a, flush=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # quieter than the default
+        log(self.address_string(), fmt % args)
+
+    def _json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self._json(200, {"ok": True, "mock": MOCK, "ha": bool(HA_URL),
+                             "entities": len(ha_entities()) if HA_URL else 0})
+        else:
+            self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        raw = self.rfile.read(n) if n else b""
+        try:
+            if self.path == "/ask":
+                text = json.loads(raw.decode("utf-8") or "{}").get("text", "")
+                reply, action = answer(text)
+                self._json(200, {"reply": reply, "action": action})
+            elif self.path == "/listen":
+                text = transcribe(raw, self.headers.get("Content-Type", "audio/wav"))
+                reply, action = answer(text)
+                self._json(200, {"text": text, "reply": reply, "action": action})
+            else:
+                self._json(404, {"error": "not found"})
+        except Exception as e:  # noqa: BLE001
+            log("error:", e)
+            self._json(500, {"error": str(e)})
+
+
+def main():
+    log(f"listening on 0.0.0.0:{PORT}  mock={MOCK}  ha={HA_URL or '-'}  llm={'on' if DS_KEY else 'off'}"
+        f"  asr={'on' if ASR_URL else 'off'}")
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,72 @@
+# HomeCtl dev environment.
+#
+# 日常都用 ./dev.sh 这个一键脚本（它只做 docker compose exec，不会重建镜像）：
+#   ./dev.sh x86                 # 编译
+#   ./dev.sh run [--w N --h N]   # 前台跑，Ctrl-C 退出
+#   ./dev.sh run-bg              # 后台跑，打印访问地址；./dev.sh logs / stop
+#   ./dev.sh selftest
+#   ./dev.sh shell               # 进容器
+#   ./dev.sh -- <cmd>            # 容器里执行任意命令
+#   ./dev.sh up | down | rebuild | deploy | status
+#
+# 等价的手写命令：
+#   docker compose up -d && docker compose exec dev ./build.sh x86
+#
+# 可部署镜像（只带 libc + 字体，不带编译器）：
+#   docker compose --profile deploy up -d --build app
+#
+# 屏幕：容器内 10800(-10810) 映射到本机同端口，http://<本机IP>:10800/
+name: homectl
+
+services:
+  dev:
+    image: homectl-dev
+    container_name: homectl-dev
+    init: true # reap zombie processes from short lived execs
+    build:
+      context: ./Project
+      dockerfile: docker/Dockerfile
+      target: dev
+    user: "${UID:-1000}:${GID:-1000}"
+    working_dir: /work
+    environment:
+      HOME: /tmp
+      HOMECTL_BRIDGE: ${HOMECTL_BRIDGE:-http://host.docker.internal:8787}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./Project:/work
+      - /etc/localtime:/etc/localtime:ro # status bar clock follows the host
+    ports:
+      - "10800-10810:10800-10810"
+    command: ["sleep", "infinity"]
+
+  # 小禾 bridge（可选）：docker compose --profile ai up -d --build bridge
+  bridge:
+    profiles: ["ai"]
+    image: python:3.12-slim
+    working_dir: /work
+    command: ["python3", "services/bridge/bridge.py"]
+    volumes:
+      - ./Project:/work
+    environment:
+      BRIDGE_PORT: "8787"
+      BRIDGE_MOCK: ${BRIDGE_MOCK:-1}
+      HA_URL: ${HA_URL:-}
+      HA_TOKEN: ${HA_TOKEN:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      ASR_URL: ${ASR_URL:-}
+      ASR_KEY: ${ASR_KEY:-}
+    ports:
+      - "8787:8787"
+
+  app:
+    profiles: ["deploy"]
+    image: homectl
+    build:
+      context: ./Project
+      dockerfile: docker/Dockerfile
+      target: runtime
+    ports:
+      - "10800:10800"
+    restart: unless-stopped
