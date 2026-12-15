@@ -1,0 +1,7 @@
+{
+  "id": "@gagapony/ai-assistant",
+  "name": "AI 助手",
+  "version": "1.0.0",
+  "type": "builtin:ai",
+  "description": "小禾语音助手：天气、时钟、唤醒词与家庭控制"
+}

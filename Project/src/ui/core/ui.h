@@ -10,7 +10,8 @@
 #include "ui/core/theme.h"
 #include "ui/core/widgets.h"
 
-/* Composition root entry: theme + deck (built from `pages`) + status bar. */
-void ui_shell_init(int w, int h, const ui_page_t *const *pages, int n_pages);
+/* Composition root entry: theme + wallpaper + deck (built from `pages`) + status bar. */
+void ui_shell_init(int w, int h, const ui_page_t *const *pages, int n_pages,
+                   const char *wallpaper);
 
 #endif

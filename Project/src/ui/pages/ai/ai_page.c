@@ -109,35 +109,6 @@ static void flow_tick(lv_timer_t *t)
     }
 }
 
-static void kv(lv_obj_t *parent, const char *key, const char *value)
-{
-    lv_obj_t *r = ui_row(parent, CFG.gap);
-    ui_label(r, key, CFG.font_small, CFG.text_dim);
-    lv_obj_t *v = ui_label(r, value, CFG.font, CFG.text);
-    lv_obj_set_flex_grow(v, 1);
-    lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_label_set_long_mode(v, LV_LABEL_LONG_MODE_DOTS);
-}
-
-static void settings_build(lv_obj_t *parent)
-{
-    kv(parent, "唤醒词", "小禾小禾");
-    kv(parent, "城市", "杭州");
-    kv(parent, "语音服务", ai_client_url());
-
-    lv_obj_t *hint = ui_label(parent, "天气与时钟为演示数据；语音链路：设备只跑唤醒词，"
-                                      "唤醒词前 500ms + 唤醒后到静音 2s 的音频上传 bridge 转写。",
-                              CFG.font_small, CFG.text_dim);
-    lv_obj_set_width(hint, lv_pct(100));
-    lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
-}
-
-static void settings(const ui_page_t *page)
-{
-    (void)page;
-    ui_sheet_open("助手设置", settings_build);
-}
-
 static void build(lv_obj_t *parent)
 {
     const int gap = CFG.gap;
@@ -202,5 +173,4 @@ const ui_page_t page_ai = {
     .subtitle = "小禾小禾",
     .image = NULL,
     .build = build,
-    .settings = settings,
 };

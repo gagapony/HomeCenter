@@ -38,12 +38,6 @@ static bool press_active, dragging, blocked, scrub;
 static lv_point_t start;
 static float base;
 
-static void page_open_settings(lv_event_t *e)
-{
-    const ui_page_t *p = lv_event_get_user_data(e);
-    if (p && p->settings) p->settings(p);
-}
-
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 static void layout(void)
@@ -240,8 +234,36 @@ void ui_deck_tick(void)
     }
 }
 
+static void deck_teardown(void)
+{
+    for (int i = 0; i < MAX_PAGES; i++) {
+        if (cards[i]) {
+            lv_obj_delete(cards[i]);
+            cards[i] = NULL;
+        }
+        if (plates[i]) {
+            lv_obj_delete(plates[i]);
+            plates[i] = NULL;
+        }
+    }
+    /* the strip is created on lv_layer_top in the same call; deleting it also
+     * removes the thumb child */
+    if (strip) {
+        lv_obj_delete(strip);
+        strip = NULL;
+        thumb = NULL;
+    }
+    count = 0;
+    pos = 0;
+    zoom = 0;
+    anim_val = 0;
+    zoom_val = 0;
+    press_active = dragging = blocked = scrub = false;
+}
+
 void ui_deck_init(const ui_page_t *const *pages, int n_pages)
 {
+    deck_teardown();
     count = n_pages < MAX_PAGES ? n_pages : MAX_PAGES;
 
     for (int i = 0; i < count; i++) {
@@ -285,11 +307,6 @@ void ui_deck_init(const ui_page_t *const *pages, int n_pages)
                                  CFG.text_dim);
         lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_RIGHT, 0);
-        if (p->settings) {
-            /* every page gets its settings in the same place: header, right end */
-            ui_button_ex(head, LV_SYMBOL_SETTINGS, UI_BTN_SUBTLE, CFG.gear_sz, CFG.gear_sz,
-                         page_open_settings, (void *)p);
-        }
 
         lv_obj_t *body = lv_obj_create(c);
         lv_obj_remove_style_all(body);
@@ -299,22 +316,18 @@ void ui_deck_init(const ui_page_t *const *pages, int n_pages)
         lv_obj_set_scrollable(body, false);
         lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
 
-        char file[512];
-        snprintf(file, sizeof(file), "%s/%s", fs_assets_root(), p->image ? p->image : "");
         if (p->build) {
             p->build(body);
-        } else if (p->image && *p->image && fs_exists(file)) {
+        } else if (p->image && *p->image && fs_exists(p->image)) {
             char lvpath[520];
-            fs_lv_path(file, lvpath, sizeof(lvpath));
+            fs_lv_path(p->image, lvpath, sizeof(lvpath));
             lv_obj_t *pic = lv_image_create(body);
             lv_obj_set_size(pic, lv_pct(100), lv_pct(100));
             lv_image_set_src(pic, lvpath);
             lv_image_set_inner_align(pic, LV_IMAGE_ALIGN_CONTAIN);
-            lv_obj_set_clickable(pic, true);
-            lv_obj_add_event_cb(pic, page_open_settings, LV_EVENT_CLICKED, (void *)p);
         } else {
-            ui_label(body, "缺少页面图片:", CFG.font_small, CFG.text_dim);
-            ui_label(body, file, CFG.font_small, CFG.text_dim);
+            ui_label(body, "缺少卡片图片:", CFG.font_small, CFG.text_dim);
+            ui_label(body, p->image ? p->image : "(none)", CFG.font_small, CFG.text_dim);
         }
         cards[i] = c;
     }

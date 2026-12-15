@@ -1,0 +1,7 @@
+{
+  "id": "@gagapony/home-dashboard",
+  "name": "智能家居",
+  "version": "1.0.0",
+  "type": "image",
+  "description": "图片卡片（card.png 可在后台上传替换）"
+}

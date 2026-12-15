@@ -50,7 +50,6 @@ target_link_libraries(ai_core PUBLIC hal_core)
 
 # one static lib per page group; pages only see ui_core (+ ai_core for the
 # assistant page), never another page, hal, or an output
-add_library(page_image STATIC src/ui/pages/image/image_page.c)
 add_library(page_printer STATIC
   src/ui/pages/printer/printer_page.c
   src/ui/pages/printer/printer_sheets.c
@@ -60,13 +59,20 @@ add_library(page_ai STATIC
   src/ui/pages/ai/ai_pet.c
   src/ui/pages/ai/ai_weather.c
 )
-target_link_libraries(page_image PRIVATE ui_core)
 target_link_libraries(page_printer PRIVATE ui_core)
 target_link_libraries(page_ai PRIVATE ui_core ai_core)
 
-foreach(t hal_core ui_core ai_core page_image page_printer page_ai)
+# config/plugin layer: host config, plugin scan, admin api helpers
+add_library(config_core STATIC
+  src/config/json.c
+  src/config/config.c
+)
+target_link_libraries(config_core PUBLIC hal_core pthread)
+
+foreach(t hal_core ui_core ai_core config_core page_printer page_ai)
   target_compile_options(${t} PRIVATE
-    -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration)
+    -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation
+    -Werror=implicit-function-declaration)
 endforeach()
 
 set(HOMECTL_SOURCES
@@ -80,6 +86,7 @@ set(HOMECTL_SOURCES
 
 if(HOMECTL_WITH_WEB)
   list(APPEND HOMECTL_SOURCES
+    src/output/web/api.c
     src/output/web/http.c
     src/output/web/sha1.c
     src/output/web/web.c
@@ -93,7 +100,7 @@ target_compile_options(homectl PRIVATE
   -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration)
 # pthread is only for the input queue mutex; the web output is what actually
 # creates threads.
-target_link_libraries(homectl PRIVATE ui_core page_image page_printer page_ai ai_core hal_core lvgl m pthread)
+target_link_libraries(homectl PRIVATE ui_core page_printer page_ai ai_core config_core hal_core lvgl m pthread)
 
 if(HOMECTL_WITH_WEB)
   target_compile_definitions(homectl PRIVATE HOMECTL_WITH_WEB=1)

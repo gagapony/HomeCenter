@@ -40,17 +40,17 @@ static const step_t steps[] = {
     {30, OP_RELEASE, 800, 500, 0},
     {500, OP_CHECK, 0, 0, 0},
 
-    /* bottom band: scrub left to right -> last page */
+    /* bottom band: scrub left to right -> last page (expect -1 = last) */
     {0, OP_PRESS, 25, 960, 0},
     {30, OP_MOVE, 500, 960, 0},
     {30, OP_MOVE, 990, 960, 0},
     {30, OP_RELEASE, 990, 960, 0},
-    {600, OP_CHECK, 0, 0, 4},
+    {600, OP_CHECK, 0, 0, -1},
 
     /* a plain tap must not change page */
     {0, OP_PRESS, 500, 500, 0},
     {40, OP_RELEASE, 500, 500, 0},
-    {400, OP_CHECK, 0, 0, 4},
+    {400, OP_CHECK, 0, 0, -1},
     {0, OP_END, 0, 0, 0},
 };
 
@@ -94,8 +94,9 @@ int selftest_run(void)
             break;
         case OP_CHECK: {
             int f = ui_deck_focus();
-            if (f != s->expect) {
-                printf("FAIL focus=%d want %d\n", f, s->expect);
+            int want = s->expect < 0 ? ui_deck_count() - 1 : s->expect;
+            if (f != want) {
+                printf("FAIL focus=%d want %d\n", f, want);
                 fails++;
             }
             break;

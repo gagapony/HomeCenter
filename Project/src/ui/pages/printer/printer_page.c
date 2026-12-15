@@ -13,7 +13,7 @@
  *   └─────────────┘
  *
  * Everything is sized from CFG; values are demo data until a backend exists.
- * Page settings live behind the header gear (printer_sheets.c). */
+ * Cards have no on-device settings anymore: configuration is in the web admin. */
 #include "ui/pages/printer/printer_page.h"
 
 #include "ui/core/glass.h"
@@ -159,7 +159,7 @@ static void build(lv_obj_t *parent)
     temp_tile(temps, "热床", "60°C", "目标 60");
     temp_tile(temps, "腔体", "35°C", "");
 
-    /* page shortcuts (settings lives behind the header gear) */
+    /* page shortcuts */
     lv_obj_t *acts = ui_row(ws, gap);
     lv_obj_set_height(acts, CFG.pr_shortcut_row_h);
     ui_icon_button(acts, LV_SYMBOL_VIDEO, "相机", on_todo, NULL);
@@ -168,16 +168,9 @@ static void build(lv_obj_t *parent)
     ui_icon_button(acts, LV_SYMBOL_DRIVE, "耗材", on_todo, NULL);
 }
 
-static void settings(const ui_page_t *page)
-{
-    (void)page;
-    printer_sheet_settings_open();
-}
-
 const ui_page_t page_printer = {
     .title = "3D 打印机",
     .subtitle = "X1 Carbon / 局域网",
     .image = NULL,
     .build = build,
-    .settings = settings,
 };

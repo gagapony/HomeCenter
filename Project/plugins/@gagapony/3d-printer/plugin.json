@@ -1,0 +1,7 @@
+{
+  "id": "@gagapony/3d-printer",
+  "name": "3D 打印机",
+  "version": "1.0.0",
+  "type": "builtin:printer",
+  "description": "打印机状态、进度、温度与控制（内置页面）"
+}

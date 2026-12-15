@@ -6,9 +6,12 @@
 /* Everything the app needs to start, from env + command line. */
 typedef struct {
     int w, h;
-    int output_port;         /* passed to the screen output, 0 = off */
+    int output_port;         /* web output port, 0 = off; -1 = from host config */
+    bool port_set;           /* true when --port / HOMECTL_PORT was given */
     const char *output_root; /* static files for the web output */
     const char *display;     /* screen output name, NULL = default */
+    const char *config_dir;  /* host config dir (config/config.json) */
+    const char *plugins_dir; /* plugin dirs (plugins/@owner/name/) */
     bool selftest;
 } app_config_t;
 

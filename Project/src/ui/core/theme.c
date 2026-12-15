@@ -97,7 +97,6 @@ static void tokens_init(int w, int h)
     CFG.strip_touch_h = (int)(h * UI_STRIP_TOUCH_RATIO);
     CFG.swipe_px = (int)(w * UI_SWIPE_RATIO);
     CFG.drag_px = (int)((float)(CFG.deck_scale * w) / 256.0f * UI_DRAG_PAGE_FACTOR);
-    CFG.gear_sz = ratio_px(UI_GEAR_SIZE_RATIO, h, UI_GEAR_MIN_SIZE);
 
     /* widgets */
     CFG.btn_h = ratio_px(UI_BTN_H_RATIO, h, 24);

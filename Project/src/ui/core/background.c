@@ -2,10 +2,8 @@
  *
  * The picture is decoded once into an RGB888 bitmap (tjpgd for jpeg, lodepng
  * for png - both bundled with lvgl) and then drawn scaled to cover the screen
- * (LV_IMAGE_ALIGN_COVER). A dark veil on top keeps the UI readable.
- *
- * Files: newest assets/wallpaper-N.(jpg|png) written by the admin api, else
- * the shipped assets/wallpaper.jpg / .png, else the solid fallback colour. */
+ * (LV_IMAGE_ALIGN_COVER). A dark veil on top keeps the ui readable.
+ * The path comes from the host config (config.json -> "wallpaper"). */
 #include "ui/core/background.h"
 
 #include <stdbool.h>
@@ -24,11 +22,12 @@
 #define WALLPAPER_MAX_PIXELS (4 * 1024 * 1024)
 #define WALLPAPER_MAX_WIDTH 16384 /* header.stride is 16 bit */
 #define JPEG_WORK_SIZE 4096       /* recommended tjpgd work buffer */
+#define WALLPAPER_PATH_MAX 256
 
 static lv_obj_t *layer, *img;
 static lv_image_dsc_t wallpaper_dsc;
 static uint8_t *wallpaper_rgb;
-static volatile bool reload_wanted;
+static char wanted_path[WALLPAPER_PATH_MAX];
 
 /* ------------------------------------------------------------- decoders --- */
 
@@ -115,24 +114,11 @@ static bool decode_wallpaper(const char *path)
     wallpaper_dsc.header.h = (uint32_t)h;
     wallpaper_dsc.header.stride = (uint32_t)w * 3;
     wallpaper_dsc.data = rgb;
-    wallpaper_dsc.data_size = (uint32_t)(w * h * 3);
+    wallpaper_dsc.data_size = (uint32_t)(w * 3 * h);
     return true;
 }
 
 /* ------------------------------------------------------------- loading --- */
-
-static const char *candidate(char *buf, size_t cap)
-{
-    if (fs_wallpaper_latest(buf, cap)) return buf;
-    static const char *const fallbacks[] = {"assets/wallpaper.jpg", "assets/wallpaper.png"};
-    for (unsigned i = 0; i < 2; i++) {
-        if (fs_exists(fallbacks[i])) {
-            snprintf(buf, cap, "%s", fallbacks[i]);
-            return buf;
-        }
-    }
-    return NULL;
-}
 
 static void load_wallpaper(void)
 {
@@ -142,9 +128,8 @@ static void load_wallpaper(void)
     }
     lv_obj_set_style_bg_opa(layer, LV_OPA_COVER, 0); /* solid fallback colour */
 
-    char file[1024];
-    const char *found = candidate(file, sizeof(file));
-    if (!found || !decode_wallpaper(found)) return;
+    const char *path = wanted_path[0] ? wanted_path : "assets/wallpaper.jpg";
+    if (!fs_exists(path) || !decode_wallpaper(path)) return;
 
     img = lv_image_create(layer);
     lv_obj_remove_style_all(img);
@@ -157,18 +142,16 @@ static void load_wallpaper(void)
     lv_obj_move_to_index(img, 0); /* behind the dim veil */
 }
 
-static void reload_tick(lv_timer_t *t)
+void background_set_path(const char *path)
 {
-    (void)t;
-    if (!reload_wanted) return;
-    reload_wanted = false;
-    load_wallpaper();
+    snprintf(wanted_path, sizeof(wanted_path), "%s", path ? path : "");
+    if (layer) load_wallpaper();
 }
 
-void background_request_reload(void) { reload_wanted = true; }
-
-void background_init(void)
+void background_init(const char *path)
 {
+    snprintf(wanted_path, sizeof(wanted_path), "%s", path ? path : "");
+
     layer = lv_obj_create(lv_layer_bottom());
     lv_obj_remove_style_all(layer);
     lv_obj_set_size(layer, CFG.w, CFG.h);
@@ -189,5 +172,4 @@ void background_init(void)
     lv_obj_set_clickable(dim, false);
 
     load_wallpaper();
-    lv_timer_create(reload_tick, 400, NULL);
 }

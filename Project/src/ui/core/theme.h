@@ -27,7 +27,6 @@ typedef struct {
     int zoom_ms, anim_ms, zoom_out_ms;
     int strip_w, strip_h, strip_x, strip_y, strip_touch_h;
     int swipe_px, drag_px;
-    int gear_sz;
 
     /* widgets */
     int btn_h, slider_h, bar_thickness, dot;

@@ -55,8 +55,6 @@
 #define UI_DECK_SIDE_OPA 190          /* neighbour opacity in card view */
 #define UI_DECK_ZOOM_IN_MS 140        /* fullscreen -> card view */
 #define UI_DECK_SNAP_MS 300           /* snap to page + grow back (same time) */
-#define UI_GEAR_SIZE_RATIO 0.075f     /* page header settings button (of h) */
-#define UI_GEAR_MIN_SIZE 28
 
 /* Bottom scrub strip + gesture thresholds. */
 #define UI_STRIP_W_RATIO 0.55f /* strip width / screen width */

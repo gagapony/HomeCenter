@@ -72,45 +72,49 @@ localhost），局域网设备直接访问。换端口：`PORT=10805 docker comp
 
 ```
 src/main.c                  解析参数，交给 app
-src/app/                    config（env/命令行）、app（主循环 + 组合根）、selftest
-src/hal/                    screen(帧缓冲+lvgl display)、input(触摸)、fs(路径 + 壁纸存取)
-src/output/                 可选的屏幕输出：none / web/*（http+ws + 管理接口）
+src/app/                    config（命令行/env）、app（主循环 + 组合根 + 页面装配）、selftest
+src/config/                 ★ 配置与插件：
+  config.{c,h}                host config（config/config.json）、插件扫描、保存、变更通知
+  json.{c,h}                  极简 JSON DOM（解析 + 生成），无第三方依赖
+src/hal/                    screen(帧缓冲+lvgl display)、input(触摸)、fs(路径 + 资源写入)
+src/output/                 可选的屏幕输出：none / web/*
+  web/web.c                   投屏 websocket + 静态文件
+  web/api.c                   JSON 管理接口（/api/*）
 src/ai/                     助手服务层：ai_state（状态机）、ai_client（bridge 客户端）
 src/ui/core/                与页面无关的 UI 基建：
   ui_params.h                 ★ 全部 UI 参数（尺寸比例/毛玻璃参数/圆角/间距/字体/颜色/动画）
   theme.{c,h}                 把 ui_params.h 换算成 CFG 像素 token，安装 lvgl 主题
   glass.{c,h}                 毛玻璃表面（层 2 显示层 / 层 3 控件层）
-  background.{c,h}            层 1：壁纸（解码缓存 + 压暗）与运行时重载
+  background.{c,h}            层 1：壁纸（解码缓存 + 压暗）
   widgets.{c,h}               label/row/col/button_ex/icon_button/bar/dot/card/panel/slider/switch
   sheet.{c,h}                 模态弹窗（毛玻璃面板）
-  page.h                      ui_page_t 页面契约
-  deck.{c,h}                  卡片堆叠、手势、底部整条、标题栏（标题 + 副标题 + 齿轮）
+  page.h                      ui_page_t 页面契约（title/subtitle/image/build）
+  deck.{c,h}                  卡片堆叠、手势、底部整条、标题栏；支持运行时重建
   status_bar.{c,h}            顶部状态栏（时间 / wifi / 电量，毛玻璃）
   shell.{c,h}                 ui_shell_init：theme + background + deck + status bar
   ui.h                        页面只需要 include 这一个
-src/ui/pages/<name>/        每个页面一个独立组（一个 CMake 静态库目标）：
-  image/                      智能家居 / 软路由 / 设置（图片占位页）
-  printer/                    3D 打印机（控件绘制）：printer_page.c + printer_sheets.c
+src/ui/pages/<name>/        内置页面模块（控件绘制）：
+  printer/                    3D 打印机：printer_page.c + printer_sheets.c
   ai/                         AI 助手：ai_page.c + ai_pet.c + ai_weather.c
+config/config.json          host 主配置（端口、白名单、壁纸、卡片顺序）
+plugins/@owner/name/        卡片插件目录（见下）
 services/bridge/bridge.py   小禾 bridge（家里服务器，Python 标准库）
-web/index.html              网页投屏客户端；web/admin.html 管理后台（壁纸上传）
+web/index.html              投屏客户端；web/admin.html 管理后台
 ```
 
 依赖方向只能往下，不能回头：
 
 ```
-main ─▶ app ─┬─▶ ui/pages/<name> ─▶ ui/core ─▶ lvgl
+main ─▶ app ─┬─▶ config ─▶ (json, stdio)
+             ├─▶ ui/pages/<name> ─▶ ui/core ─▶ lvgl
              ├─▶ hal ─▶ lvgl / 宿主
-             └─▶ output ─▶ hal/screen + (可选) socket/线程
+             └─▶ output ─▶ hal/screen + config(API) + socket/线程
 ```
 
-- 一个页面组对外**只暴露一个符号**：`extern const ui_page_t page_xxx;`，其余全是
-  文件内 `static`；页面只 include `ui/core/ui.h`，碰不到别的页面、`hal`、`output`。
-- 页面契约 `ui_page_t { title, subtitle, image, build, settings }`：`build`（控件）
-  或 `image`（图片）二选一；`settings` 就是标题栏右侧齿轮打开的面板，由 deck 统一
-  画在同一位置，NULL 则不显示齿轮。
-- 谁有哪些页由 `src/app/app.c`（组合根）列出来，deck 只认 `ui_page_t`。
-- deck（卡片/手势/标题栏）和状态栏属于 core，页面不重复实现导航和 chrome。
+- 页面模块对外只暴露一个 `extern const ui_page_t page_xxx;`；谁显示、按什么顺序显示、
+  标题副标题是什么，全由 `app`（组合根）根据 config + 插件目录装配成 `ui_page_t` 列表。
+- deck（卡片/手势/标题栏）、状态栏属于 core，页面不重复实现导航和 chrome。
+- 卡片上**没有设置按钮**：所有配置在网页后台（`/admin`）。设置页也已删除。
 
 ## UI 参数集中在 ui_params.h
 
@@ -150,14 +154,153 @@ main ─▶ app ─┬─▶ ui/pages/<name> ─▶ ui/core ─▶ lvgl
 
 ## 壁纸与管理后台
 
-- 管理后台：`http://<本机IP>:10800/admin` —— 预览当前壁纸、选择 JPG/PNG 上传并立即
-  应用（PC 打开即可，不用重编译/重启）。
-- 接口：`GET /api/wallpaper` 取当前壁纸，`POST /api/wallpaper`（原始 jpg/png 字节，
-  ≤8MB）上传；写入 `assets/wallpaper-<n>.<ext>`（自动清理旧上传），并通知 UI 重载。
+- 壁纸由 host 配置的 `wallpaper` 指定，后台上传会更新它并立即生效。
 - 默认壁纸 `assets/wallpaper.jpg`：北宋 王希孟《千里江山图》局部（公有领域，
   Wikimedia Commons），可用后台替换。
 
+## 配置与插件（config/ + plugins/）
+
+```
+config/config.json                         host 主配置
+plugins/@gagapony/3d-printer/plugin.json   插件清单（id / name / version / type / description）
+plugins/@gagapony/3d-printer/config.json   插件配置（title / subtitle，image 类型加 image）
+plugins/@gagapony/home-dashboard/card.png  插件资源
+```
+
+**目录命名**：`plugins/@owner/name/`（npm scoped package 风格，如 `@gagapony/3d-printer`）。
+对比过：VSCode 的 `publisher.name`、Go modules 的 `github.com/owner/repo`、扁平 `owner-repo`；
+`@scope/name` 一眼看出归属、不会和名字里的 `-` 混淆、是大家熟悉的形式，所以用它。
+插件 id 就是 `@owner/name`，和目录一一对应（`plugin.json` 里的 `id` 必须一致，否则报错）。
+
+**配置格式**：JSON。原因：后台是浏览器页面，`JSON.parse/stringify` 零成本；C 侧只需要一个
+很小的解析器（`src/config/json.c`，无第三方依赖）；TOML/YAML 在 C 里要么引库要么写更多解析代码。
+host 配置示例（首次运行不存在时会自动生成）：
+
+```json
+{
+  "version": 1,
+  "server": { "port": 10800, "allow": [] },
+  "wallpaper": "assets/wallpaper.jpg",
+  "pages": ["@gagapony/ai-assistant", "@gagapony/3d-printer",
+            "@gagapony/home-dashboard", "@gagapony/router"]
+}
+```
+
+- `server.port`：后台/投屏端口（`--port` > `HOMECTL_PORT` > 此值 > 10800；改端口重启生效）。
+- `server.allow`：访问白名单，支持单 IP 或 CIDR（`192.168.31.0/24`）；空数组 = 允许全部。对所有
+  HTTP 与 websocket 连接都生效，不在名单内返回 403。
+- `wallpaper`：最底层壁纸路径（后台上传会写 `assets/wallpaper-upload.<jpg|png>` 并更新这里）。
+- `pages`：卡片顺序 = 启用的插件 id 列表。改顺序/增删卡片都改这里。
+
+**插件类型**：
+
+| type | 说明 |
+|------|------|
+| `builtin:printer` | 内置 3D 打印机页面（`src/ui/pages/printer/`） |
+| `builtin:ai` | 内置 AI 助手页面（`src/ui/pages/ai/`） |
+| `image` | 纯配置卡片：`config.json` 里 `image` 指 `card.png`，任意 JPG/PNG |
+
+插件目录可以没有 `config.json`（默认 title=name），但 `image` 类型必须有图片。
+
+## 管理后台
+
+`http://<本机IP>:10800/admin`（一个页面，四块，全部即时生效，不需要重启）：
+
+1. **主机设置**：端口、访问白名单。
+2. **最底层壁纸**：预览 + 上传 JPG/PNG。
+3. **卡片顺序**：上移/下移/移除/添加已安装插件 → 写 `pages` → 屏幕立即重建 deck。
+4. **插件配置**：每个插件的标题/副标题（以及卸载），保存即重绘；**安装插件**：选择或拖入
+   插件文件夹（`plugin.json` / `config.json` / `card.png`）→ 写入 `plugins/@owner/name/` →
+   热加载，然后在「卡片顺序」里添加即可显示。
+
+管理接口（JSON，`src/output/web/api.c`）：
+
+| 方法 | 路径 | 作用 |
+|------|------|------|
+| GET | `/api/config` | 读 host 配置 |
+| POST | `/api/config` | `{"pages":[...],"server":{"port":N,"allow":[...]}}` |
+| GET | `/api/plugins` | 插件列表（含 title/subtitle/error/enabled） |
+| POST | `/api/plugins/config/<id>` | 覆盖插件 `config.json`（id 需 URL 编码） |
+| POST | `/api/plugins/install` | `{"id":"@owner/name","files":[{name,text} \| {name,base64}]}` |
+| POST | `/api/plugins/remove/<id>` | 删除插件目录并从 `pages` 移除 |
+| GET / POST | `/api/wallpaper` | 读 / 上传壁纸（≤8MB 的 jpg/png 原始字节） |
+
+热加载流程：任何写操作在 `config` 层置变更标志；lvgl 线程在主循环 `app_pump()` 里
+`config_take_changes()` 发现 `PAGES/WALLPAPER` 变化 → 关弹窗、重建 deck（`ui_deck_init`
+可重复调用）、重载壁纸（`background_set_path`）。输出线程从不直接碰 lvgl。
+
 ## 网页投屏是可选项
+## 配置与插件（config/ + plugins/）
+
+```
+config/config.json                         host 主配置
+plugins/@gagapony/3d-printer/plugin.json   插件清单（id / name / version / type / description）
+plugins/@gagapony/3d-printer/config.json   插件配置（title / subtitle，image 类型加 image）
+plugins/@gagapony/home-dashboard/card.png  插件资源
+```
+
+**目录命名**：`plugins/@owner/name/`（npm scoped package 风格，如 `@gagapony/3d-printer`）。
+对比过：VSCode 的 `publisher.name`、Go modules 的 `github.com/owner/repo`、扁平 `owner-repo`；
+`@scope/name` 一眼看出归属、不会和名字里的 `-` 混淆、是大家熟悉的形式，所以用它。
+插件 id 就是 `@owner/name`，和目录一一对应（`plugin.json` 里的 `id` 必须一致，否则报错）。
+
+**配置格式**：JSON。原因：后台是浏览器页面，`JSON.parse/stringify` 零成本；C 侧只需要一个
+很小的解析器（`src/config/json.c`，无第三方依赖）；TOML/YAML 在 C 里要么引库要么写更多解析代码。
+host 配置示例（首次运行不存在时会自动生成）：
+
+```json
+{
+  "version": 1,
+  "server": { "port": 10800, "allow": [] },
+  "wallpaper": "assets/wallpaper.jpg",
+  "pages": ["@gagapony/ai-assistant", "@gagapony/3d-printer",
+            "@gagapony/home-dashboard", "@gagapony/router"]
+}
+```
+
+- `server.port`：后台/投屏端口（`--port` > `HOMECTL_PORT` > 此值 > 10800；改端口重启生效）。
+- `server.allow`：访问白名单，支持单 IP 或 CIDR（`192.168.31.0/24`）；空数组 = 允许全部。对所有
+  HTTP 与 websocket 连接都生效，不在名单内返回 403。
+- `wallpaper`：最底层壁纸路径（后台上传会写 `assets/wallpaper-upload.<jpg|png>` 并更新这里）。
+- `pages`：卡片顺序 = 启用的插件 id 列表。改顺序/增删卡片都改这里。
+
+**插件类型**：
+
+| type | 说明 |
+|------|------|
+| `builtin:printer` | 内置 3D 打印机页面（`src/ui/pages/printer/`） |
+| `builtin:ai` | 内置 AI 助手页面（`src/ui/pages/ai/`） |
+| `image` | 纯配置卡片：`config.json` 里 `image` 指 `card.png`，任意 JPG/PNG |
+
+插件目录可以没有 `config.json`（默认 title=name），但 `image` 类型必须有图片。
+
+## 管理后台
+
+`http://<本机IP>:10800/admin`（一个页面，四块，全部即时生效，不需要重启）：
+
+1. **主机设置**：端口、访问白名单。
+2. **最底层壁纸**：预览 + 上传 JPG/PNG。
+3. **卡片顺序**：上移/下移/移除/添加已安装插件 → 写 `pages` → 屏幕立即重建 deck。
+4. **插件配置**：每个插件的标题/副标题（以及卸载），保存即重绘；**安装插件**：选择或拖入
+   插件文件夹（`plugin.json` / `config.json` / `card.png`）→ 写入 `plugins/@owner/name/` →
+   热加载，然后在「卡片顺序」里添加即可显示。
+
+管理接口（JSON，`src/output/web/api.c`）：
+
+| 方法 | 路径 | 作用 |
+|------|------|------|
+| GET | `/api/config` | 读 host 配置 |
+| POST | `/api/config` | `{"pages":[...],"server":{"port":N,"allow":[...]}}` |
+| GET | `/api/plugins` | 插件列表（含 title/subtitle/error/enabled） |
+| POST | `/api/plugins/config/<id>` | 覆盖插件 `config.json`（id 需 URL 编码） |
+| POST | `/api/plugins/install` | `{"id":"@owner/name","files":[{name,text} \| {name,base64}]}` |
+| POST | `/api/plugins/remove/<id>` | 删除插件目录并从 `pages` 移除 |
+| GET / POST | `/api/wallpaper` | 读 / 上传壁纸（≤8MB 的 jpg/png 原始字节） |
+
+热加载流程：任何写操作在 `config` 层置变更标志；lvgl 线程在主循环 `app_pump()` 里
+`config_take_changes()` 发现 `PAGES/WALLPAPER` 变化 → 关弹窗、重建 deck（`ui_deck_init`
+可重复调用）、重载壁纸（`background_set_path`）。输出线程从不直接碰 lvgl。
+
 ## 网页投屏是可选项
 
 编译期关掉 —— 没有 socket、没有 http、不创建任何线程（pthread 只用于触摸队列的锁）：
@@ -216,7 +359,7 @@ docker compose exec dev ./build.sh run --w 480  --h 800
 - **仿真里点宠物 = 说了一句「小禾小禾…」**（顺序轮流用 3 个示例问题：打印剩余时间、
   关客厅灯、关打印机灯）。时序：唤醒 → 聆听 1.2s（模拟 VAD 说完）→ 思考 + 问 bridge →
   气泡显示回答并播报 ~2-4s → 回到待机。
-- 齿轮 → 助手设置（唤醒词 / 城市 / bridge 地址）。天气和时钟是演示数据。
+- 卡片没有设置按钮；唤醒词/城市/bridge 地址以后由后台主机设置管理。天气和时钟是演示数据。
 
 ## 小禾 bridge（家里服务器）
 
@@ -274,7 +417,7 @@ curl -s localhost:8787/ask -H 'Content-Type: application/json' \
 
 - 数据目前是静态演示值，还没接打印机；点击已经通了：**控制** → 暂停/继续/取消 +
   速度档（静音/标准/运动/狂暴）会改页面状态；**实时监控**/缩略图 → 打印参数；
-  **标题栏齿轮** 或 **局域网** → 打印机设置（地址/SN/机型/固件）。
+  **局域网 / mqtts** → 连接信息（地址/SN/机型/固件）；标题/副标题在后台「插件配置」里改。
 - 机型插画位目前是占位图标（KSDIY 的机型 PNG 头文件不在它的公开快照里），
   有图后丢进 `assets/` 用 `lv_image` 替换 `page_printer.c` 里的 `pic` 即可。
 - 颜色用的是本项目的主题色（蓝）；要换成 KSDIY 的绿，在 `ui_cfg_init()` 里把
