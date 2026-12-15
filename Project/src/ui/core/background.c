@@ -26,7 +26,8 @@
 
 static lv_obj_t *layer, *img;
 static lv_image_dsc_t wallpaper_dsc;
-static uint8_t *wallpaper_rgb;
+static uint8_t *wallpaper_rgb;     /* jpeg: raw RGB888 pixels */
+static lv_draw_buf_t *wallpaper_buf; /* png: lvgl's bundled lodepng returns a draw_buf */
 static char wanted_path[WALLPAPER_PATH_MAX];
 
 /* ------------------------------------------------------------- decoders --- */
@@ -83,29 +84,67 @@ static uint8_t *decode_jpeg_file(const char *path, int *w, int *h)
     return rgb;
 }
 
-static uint8_t *decode_png_file(const char *path, int *w, int *h)
+/* NOTE: the lodepng bundled with lvgl reads files through lv_fs (needs an
+ * "A:" prefix) and returns a draw_buf, so load the bytes with stdio, decode
+ * from memory and keep the draw_buf alive until the next reload. */
+static bool decode_png_file(const char *path)
 {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return false;
+    }
+    long n = ftell(f);
+    if (n <= 0 || n > 32 * 1024 * 1024) {
+        fclose(f);
+        return false;
+    }
+    rewind(f);
+    unsigned char *data = malloc((size_t)n);
+    if (!data) {
+        fclose(f);
+        return false;
+    }
+    size_t got = fread(data, 1, (size_t)n, f);
+    fclose(f);
+    if (got != (size_t)n) {
+        free(data);
+        return false;
+    }
     unsigned ww = 0, hh = 0;
-    uint8_t *rgb = NULL;
-    if (lodepng_decode_file(&rgb, &ww, &hh, path, LCT_RGB, 8) != 0) return NULL;
+    lv_draw_buf_t *db = NULL;
+    unsigned err = lodepng_decode_memory((unsigned char **)&db, &ww, &hh, data, got, LCT_RGB, 8);
+    free(data);
+    if (err != 0 || !db) {
+        printf("[bg] png decode error %u: %s\n", err, err ? lodepng_error_text(err) : "");
+        return false;
+    }
     if (ww == 0 || hh == 0 || ww > WALLPAPER_MAX_WIDTH ||
         (long long)ww * hh > WALLPAPER_MAX_PIXELS) {
-        free(rgb);
-        return NULL;
+        lv_draw_buf_destroy(db);
+        return false;
     }
-    *w = (int)ww;
-    *h = (int)hh;
-    return rgb;
+    wallpaper_buf = db;
+    memset(&wallpaper_dsc, 0, sizeof(wallpaper_dsc));
+    wallpaper_dsc.header = db->header;
+    /* we present it as a plain image dsc (we free the draw_buf ourselves) */
+    wallpaper_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    wallpaper_dsc.header.flags &= (uint32_t)~LV_IMAGE_FLAGS_ALLOCATED;
+    wallpaper_dsc.data = db->data;
+    wallpaper_dsc.data_size = db->data_size;
+    return true;
 }
 
 static bool decode_wallpaper(const char *path)
 {
-    int w = 0, h = 0;
     const char *dot = strrchr(path, '.');
     bool is_jpg = dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg"));
-    uint8_t *rgb = is_jpg ? decode_jpeg_file(path, &w, &h) : decode_png_file(path, &w, &h);
+    if (!is_jpg) return decode_png_file(path);
+
+    int w = 0, h = 0;
+    uint8_t *rgb = decode_jpeg_file(path, &w, &h);
     if (!rgb) return false;
-    if (wallpaper_rgb) free(wallpaper_rgb);
     wallpaper_rgb = rgb;
     memset(&wallpaper_dsc, 0, sizeof(wallpaper_dsc));
     wallpaper_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -126,10 +165,21 @@ static void load_wallpaper(void)
         lv_obj_delete(img);
         img = NULL;
     }
+    if (wallpaper_rgb) {
+        free(wallpaper_rgb);
+        wallpaper_rgb = NULL;
+    }
+    if (wallpaper_buf) {
+        lv_draw_buf_destroy(wallpaper_buf);
+        wallpaper_buf = NULL;
+    }
     lv_obj_set_style_bg_opa(layer, LV_OPA_COVER, 0); /* solid fallback colour */
 
     const char *path = wanted_path[0] ? wanted_path : "assets/wallpaper.jpg";
-    if (!fs_exists(path) || !decode_wallpaper(path)) return;
+    if (!fs_exists(path) || !decode_wallpaper(path)) {
+        printf("[bg] wallpaper unavailable: %s\n", path);
+        return;
+    }
 
     img = lv_image_create(layer);
     lv_obj_remove_style_all(img);
