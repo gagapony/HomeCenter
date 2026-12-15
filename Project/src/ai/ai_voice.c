@@ -84,6 +84,16 @@ static bool parse_wav(const uint8_t *data, size_t len, const uint8_t **pcm, size
         const uint8_t *id = data + pos;
         uint32_t size = rd32(data + pos + 4);
         pos += 8;
+        if (!memcmp(id, "data", 4)) {
+            size_t avail = len - pos;
+            /* streaming WAVs use 0 / 0xffffffff as "until end of file" */
+            if (size == 0 || size == 0xFFFFFFFFu || size > avail) size = (uint32_t)avail;
+            if (!fmt_ok || size < 2) return false;
+            *pcm = data + pos;
+            *samples = size / 2;
+            *rate = sample_rate;
+            return true;
+        }
         if (size > len - pos) break;
         if (!memcmp(id, "fmt ", 4) && size >= 16) {
             uint16_t format = rd16(data + pos);
@@ -91,12 +101,6 @@ static bool parse_wav(const uint8_t *data, size_t len, const uint8_t **pcm, size
             sample_rate = rd32(data + pos + 4);
             uint16_t bits = rd16(data + pos + 14);
             fmt_ok = format == 1 && channels == 1 && bits == 16 && sample_rate > 0;
-        } else if (!memcmp(id, "data", 4)) {
-            if (!fmt_ok || size < 2) return false;
-            *pcm = data + pos;
-            *samples = size / 2;
-            *rate = sample_rate;
-            return true;
         }
         pos += size + (size & 1);
     }

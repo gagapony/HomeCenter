@@ -178,6 +178,8 @@ _cache = {"at": 0.0, "items": []}
 
 def ha_entities(force=False):
     """Flattened state list: [{entity_id, domain, name, state, unit}]."""
+    if not HA_URL:
+        return []
     if not force and time.time() - _cache["at"] < 10 and _cache["items"]:
         return _cache["items"]
     out = []
@@ -538,6 +540,35 @@ def mock_tts_wav(text):
     return bio.getvalue()
 
 
+def normalize_wav(data):
+    """Fix streaming WAV headers (DeepSeek/TTS gateways use 0xffffffff sizes)."""
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return data
+    buf = bytearray(data)
+    struct.pack_into("<I", buf, 4, len(buf) - 8)
+    pos = 12
+    while pos + 8 <= len(buf):
+        cid = bytes(buf[pos:pos + 4])
+        size = struct.unpack_from("<I", buf, pos + 4)[0]
+        if cid == b"data":
+            struct.pack_into("<I", buf, pos + 4, len(buf) - (pos + 8))
+            break
+        if size == 0xFFFFFFFF or size > len(buf) - pos - 8:
+            size = len(buf) - pos - 8
+            struct.pack_into("<I", buf, pos + 4, size)
+        pos += 8 + size + (size & 1)
+    return bytes(buf)
+
+
+def _tts_post(payload):
+    req = urllib.request.Request(TTS_URL, data=json.dumps(payload).encode(), method="POST")
+    if TTS_KEY:
+        req.add_header("Authorization", f"Bearer {TTS_KEY}")
+    req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+
 def synthesize(text):
     """Text -> mono s16le WAV bytes. Empty tts.url (or mock) returns a blip WAV."""
     text = (text or "").strip()
@@ -551,16 +582,21 @@ def synthesize(text):
         "input": text,
         "response_format": TTS_FORMAT,
     }
-    req = urllib.request.Request(TTS_URL, data=json.dumps(payload).encode(), method="POST")
-    if TTS_KEY:
-        req.add_header("Authorization", f"Bearer {TTS_KEY}")
-    req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=30) as r:
-        audio = r.read()
+    try:
+        audio = _tts_post(payload)
+    except urllib.error.HTTPError as e:
+        msg = e.read().decode("utf-8", "replace")
+        # Some OpenAI-style gateways (e.g. DeepSeek /v1/tools/tts) want "text"
+        if e.code == 400 and "`text`" in msg:
+            payload.pop("input", None)
+            payload["text"] = text
+            audio = _tts_post(payload)
+        else:
+            raise RuntimeError(f"TTS HTTP {e.code}: {msg[:200]}") from None
     if not audio:
         raise RuntimeError("TTS returned empty audio")
     if audio[:4] == b"RIFF":
-        return audio
+        return normalize_wav(audio)
     # raw PCM from OpenAI-style response_format=pcm -> wrap as mono s16le WAV
     bio = io.BytesIO()
     with wave.open(bio, "wb") as w:

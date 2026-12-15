@@ -51,7 +51,8 @@ curl -s localhost:8787/ask -H 'Content-Type: application/json' -d '{"text":"小�
 - `POST /listen` 原始 wav 音频 → `{"text": "...", "reply": "...", "action": ...}`；
   mock 模式返回轮换的示例转写文本
 - `POST /tts` `{"text": "..."}` → `audio/wav`（16-bit mono；`mock` 或无 `tts.url` 时返回
-  按文本长度生成的提示音 WAV）
+  按文本长度生成的提示音 WAV）。兼容 OpenAI 风格（`input`）与 DeepSeek 风格（`text`）字段，
+  自动修正流式 WAV 的 `0xffffffff` 长度头
 - `GET /weather` → `{"ok":true,"desc":"晴","temp":"24°C","place":"杭州 / 东南风 2 级",
   "tomorrow":"明天 26° / 17°","humidity":"湿度 48%"}`（真实模式用 Open-Meteo 地理编码 +
   预报，按 location 缓存 10 分钟，网络失败回退示例数据）

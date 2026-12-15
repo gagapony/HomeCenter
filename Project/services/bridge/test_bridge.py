@@ -2,6 +2,7 @@
 """Offline checks for the bridge's rule layer (no HA, no network)."""
 import importlib
 import os
+import struct
 
 os.environ["BRIDGE_MOCK"] = "0"
 b = importlib.import_module("bridge")
@@ -157,6 +158,41 @@ try:
 finally:
     b.urllib.request.urlopen = old_urlopen
     b.MOCK, b.TTS_URL = old_mock, old_url
+
+# streaming WAV headers (0xffffffff sizes) are normalized for the panel parser
+stream_wav = bytearray(wav)
+struct.pack_into("<I", stream_wav, 4, 0xFFFFFFFF)
+data_pos = stream_wav.find(b"data")
+struct.pack_into("<I", stream_wav, data_pos + 4, 0xFFFFFFFF)
+fixed = b.normalize_wav(bytes(stream_wav))
+import struct as _struct
+assert _struct.unpack_from("<I", fixed, 4)[0] == len(fixed) - 8
+assert _struct.unpack_from("<I", fixed, data_pos + 4)[0] == len(fixed) - (data_pos + 8)
+print("ok: streaming wav sizes normalized")
+
+# gateway that demands `text` instead of `input` (DeepSeek /v1/tools/tts)
+import urllib.error as _urlerr
+calls_tts = []
+def fake_tts_urlopen(req, timeout=30):
+    payload = _json.loads(req.data.decode())
+    calls_tts.append(payload)
+    if "text" not in payload:
+        raise _urlerr.HTTPError(req.full_url, 400, "Bad Request", {},
+                                _io.BytesIO(b'{"error":{"message":"missing field `text`"}}'))
+    return _FakeResp(bytes(stream_wav))
+
+old_urlopen2 = b.urllib.request.urlopen
+old_mock2 = b.MOCK
+b.MOCK, b.TTS_URL = False, "http://tts.test/speech"
+b.urllib.request.urlopen = fake_tts_urlopen
+try:
+    fixed2 = b.synthesize("你好")
+    assert len(calls_tts) == 2 and "input" in calls_tts[0] and calls_tts[1].get("text") == "你好", calls_tts
+    assert _struct.unpack_from("<I", fixed2, 4)[0] == len(fixed2) - 8
+    print("ok: tts retries with `text` field + normalizes streaming wav")
+finally:
+    b.urllib.request.urlopen = old_urlopen2
+    b.MOCK = old_mock2
 
 # ---------------------------------------------------------------- http endpoints
 import threading
