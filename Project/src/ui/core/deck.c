@@ -20,6 +20,10 @@
 #define MAX_PAGES 12
 
 static lv_obj_t *cards[MAX_PAGES];
+/* One glass plate per page lives in the screen layer (not transformed), so the
+ * frosted backdrop blur works in the deck view too. The card above it holds
+ * the scaled content with a transparent background. */
+static lv_obj_t *plates[MAX_PAGES];
 static int count;
 static lv_indev_t *indev;
 
@@ -31,7 +35,6 @@ static float zoom;      /* 0 = focused page fullscreen, 1 = deck view */
 static int32_t zoom_val;
 
 static bool press_active, dragging, blocked, scrub;
-static bool card_blur_on = true;
 static lv_point_t start;
 static float base;
 
@@ -73,11 +76,21 @@ static void layout(void)
         float deck_opa = 255.0f - (255.0f - (float)CFG.side_opa) * f;
         /* far pages drop out fast while the deck collapses back to full screen */
         float opa = k <= 0.5f ? deck_opa : deck_opa * zoom * zoom;
-        lv_obj_set_style_opa(cards[i], (lv_opa_t)opa, 0);
-        lv_obj_set_style_radius(cards[i], (int)(CFG.radius * zoom), 0);
-        ui_glass_shadow(cards[i], (int)(CFG.card_shadow_w * zoom));
+        bool hidden = ad[i] > 1.75f || (zoom < 0.05f && ad[i] > 0.01f);
 
-        lv_obj_set_hidden(cards[i], ad[i] > 1.75f || (zoom < 0.05f && ad[i] > 0.01f));
+        /* glass plate: axis aligned and merely resized with the deck scale, so
+         * lvgl can blur the real backdrop (wallpaper + lower cards) at any zoom */
+        int cw = (int)lroundf((float)CFG.w * scale);
+        int ch = (int)lroundf((float)(CFG.h - CFG.bar_h) * scale);
+        lv_obj_set_size(plates[i], cw, ch);
+        lv_obj_set_pos(plates[i], center_x - cw / 2, CFG.bar_h + (CFG.h - CFG.bar_h - ch) / 2);
+        lv_obj_set_style_radius(plates[i], (int)(CFG.radius * zoom), 0);
+        ui_glass_shadow(plates[i], (int)(CFG.card_shadow_w * zoom));
+        lv_obj_set_style_opa(plates[i], (lv_opa_t)opa, 0);
+        lv_obj_set_hidden(plates[i], hidden);
+
+        lv_obj_set_style_opa(cards[i], (lv_opa_t)opa, 0);
+        lv_obj_set_hidden(cards[i], hidden);
     }
 
     /* strip: only while the deck is out */
@@ -233,13 +246,22 @@ void ui_deck_init(const ui_page_t *const *pages, int n_pages)
 
     for (int i = 0; i < count; i++) {
         const ui_page_t *p = pages[i];
+
+        /* glass plate first, card content on top of it: page i+1's plate is
+         * drawn above page i's card, and higher pages stay on top forever */
+        lv_obj_t *plate = lv_obj_create(lv_screen_active());
+        lv_obj_remove_style_all(plate);
+        ui_glass_surface(plate, UI_GLASS_DISPLAY, 0);
+        ui_glass_shadow(plate, 0);
+        lv_obj_set_scrollable(plate, false);
+        lv_obj_set_clickable(plate, false);
+        plates[i] = plate;
+
         /* one page = one card filling the area below the status bar, scaled
-         * down only while dragging */
+         * down only while dragging (transparent: the plate is the glass) */
         lv_obj_t *c = lv_obj_create(lv_screen_active());
         lv_obj_remove_style_all(c);
         lv_obj_set_size(c, CFG.w, CFG.h - CFG.bar_h);
-        ui_glass_surface(c, UI_GLASS_DISPLAY, 0); /* translucent + blurred backdrop */
-        ui_glass_shadow(c, 0);
         lv_obj_set_style_pad_all(c, CFG.pad, 0);
         lv_obj_set_style_pad_row(c, CFG.gap, 0);
         lv_obj_set_style_transform_pivot_x(c, CFG.w / 2, 0);
@@ -296,27 +318,6 @@ void ui_deck_init(const ui_page_t *const *pages, int n_pages)
         }
         cards[i] = c;
     }
-
-    /* Backdrop blur is only meaningful for the fullscreen page cards; while the
-     * deck is shrunk they live in scaled layers and the blur would only cost
-     * time. Toggle it once per state change instead of every frame. */
-    bool want_blur = zoom < 0.02f;
-    if (want_blur != card_blur_on) {
-        card_blur_on = want_blur;
-        for (int i = 0; i < count; i++) {
-            if (want_blur) {
-                ui_glass_surface(cards[i], UI_GLASS_DISPLAY, (int)(CFG.radius * zoom));
-            } else {
-                lv_obj_set_style_blur_backdrop(cards[i], false, 0);
-                lv_obj_set_style_blur_radius(cards[i], 0, 0);
-            }
-        }
-    }
-
-    /* fixed stacking order: a page with a higher index is always on top of its
-     * left neighbour. It never changes while dragging, so the overlap between
-     * two pages cannot flip sides in the middle of a swipe. */
-    for (int i = 0; i < count; i++) lv_obj_move_foreground(cards[i]);
 
     /* page strip: hidden until a drag starts */
     strip = lv_obj_create(lv_layer_top());
