@@ -10,12 +10,12 @@ python3 services/bridge/bridge.py      # 在 Project 目录下运行，读取 co
 curl -s localhost:8787/weather
 curl -s localhost:8787/ask -H 'Content-Type: application/json' -d '{"text":"小禾小禾，还有多久打印完"}'
 
-# 也可以在网页后台 #/ai 填 llm/asr/ha 与提示词，无需环境变量
+# 也可以在网页后台 AI 助手插件页填 llm/asr/ha 与提示词，无需环境变量
 ```
 
 ## 配置来源（每次请求热加载）
 
-`config/ai.json`（后台 `#/ai` 编辑）优先，空值回退到环境变量；默认路径可用 `AI_CONFIG` 覆盖：
+`config/ai.json`（后台 AI 助手插件页编辑）优先，空值回退到环境变量；默认路径可用 `AI_CONFIG` 覆盖：
 
 ```json
 {

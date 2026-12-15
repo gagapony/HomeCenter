@@ -278,6 +278,8 @@ lvgl 线程依次执行：关闭弹窗 → 拆除页面控件 → 调用旧插�
 
 ## 管理后台的自动 JSON 表单
 
+AI 与大模型、提示词、宠物形象都归属 **AI 助手卡片**（`#/plugin/@gagapony/ai-assistant` 页内），
+不设全站 AI 顶级入口；其他卡片不接触 AI，需要 HA 状态时经由 AI 助手/bridge 查询。
 后台不再写死字段：`/api/plugins` 返回每个插件完整的 `config` / `style` JSON，
 `/api/ai` 返回整个 `config/ai.json` 和 `config/prompts/*.md`。前端把 JSON 递归渲染成表单：
 

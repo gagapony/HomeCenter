@@ -110,8 +110,6 @@
     <button data-nav="host"><span class="dot">⚙</span><span class="nm">主机设置</span></button>
     <button data-nav="wallpaper"><span class="dot">▧</span><span class="nm">最底层壁纸</span></button>
     <button data-nav="order"><span class="dot">☰</span><span class="nm">卡片顺序</span></button>
-    <div class="nav-group">AI</div>
-    <button data-nav="ai"><span class="dot">✦</span><span class="nm">AI 与大模型</span></button>
     <div class="nav-group">插件</div>
     <div id="navPlugins"></div>
     <div class="nav-group">扩展</div>
@@ -129,30 +127,6 @@
         <label>访问白名单（每行一个 IP 或 CIDR，如 192.168.31.5 / 192.168.31.0/24）</label>
         <textarea id="allow" placeholder="留空 = 允许全部"></textarea>
         <div class="row"><button class="act" id="saveHost">保存主机设置</button></div>
-      </div>
-    </section>
-
-    <!-- AI 与大模型 -->
-    <section class="page" id="page-ai">
-      <h1>AI 与大模型</h1>
-      <div class="sub">字段自动来自 <code>config/ai.json</code>，提示词来自 <code>config/prompts/*.md</code>；
-        新增字段或提示词文件会自动出现在这里，保存后桥接服务下次请求自动生效。</div>
-      <div class="card">
-        <h2>AI 配置 <span class="sub">（config/ai.json）</span></h2>
-        <p class="hint">「演示模式」勾选时桥接不调用真实大模型/HA/ASR；填写 API Key 和 HA 后请取消勾选。
-          bridge 字段留空时面板使用环境变量 HOMECTL_BRIDGE（compose 默认 host.docker.internal:8787）。</p>
-        <div id="aiForm"></div>
-        <div class="row"><button class="act" id="aiSave">保存 AI 配置</button></div>
-      </div>
-      <div class="card">
-        <h2>提示词 <span class="sub">（config/prompts/*.md，自动发现）</span></h2>
-        <p class="hint">Agent.md = 小禾的人设与规则；User.md = 用户信息。也会自动加载目录里新加的 .md。</p>
-        <div id="aiPrompts"></div>
-        <div class="row">
-          <input id="newPromptName" type="text" placeholder="新提示词文件名，如 Memory.md" style="max-width:260px">
-          <button class="ghost small" id="addPrompt">添加提示词文件</button>
-        </div>
-        <div class="row"><button class="act" id="aiPromptsSave">保存提示词</button></div>
       </div>
     </section>
 
@@ -209,6 +183,24 @@
       <div class="card">
         <h2>样式 <span class="sub">（style.json，字段自动生成）</span></h2>
         <div id="plStyleForm"></div>
+      </div>
+      <div class="card" id="plAiCard" style="display:none">
+        <h2>AI 与大模型 <span class="sub">（config/ai.json）</span></h2>
+        <p class="hint">AI 能力属于 AI 助手卡片：其他卡片不接触 AI，需要 HA 状态时也应经由 AI 助手/bridge 查询。
+          「演示模式」勾选时桥接不调用真实大模型/HA/ASR；填写 API Key 和 HA 后请取消勾选。
+          bridge 字段留空时面板使用环境变量 HOMECTL_BRIDGE（compose 默认 host.docker.internal:8787）。</p>
+        <div id="aiForm"></div>
+        <div class="row"><button class="act" id="aiSave">保存 AI 配置</button></div>
+      </div>
+      <div class="card" id="plPromptsCard" style="display:none">
+        <h2>提示词 <span class="sub">（config/prompts/*.md，自动发现）</span></h2>
+        <p class="hint">Agent.md = 小禾的人设与规则；User.md = 用户信息。也会自动加载目录里新加的 .md。</p>
+        <div id="aiPrompts"></div>
+        <div class="row">
+          <input id="newPromptName" type="text" placeholder="新提示词文件名，如 Memory.md" style="max-width:260px">
+          <button class="ghost small" id="addPrompt">添加提示词文件</button>
+        </div>
+        <div class="row"><button class="act" id="aiPromptsSave">保存提示词</button></div>
       </div>
       <div class="card" id="plPetCard" style="display:none">
         <h2>宠物形象 <span class="sub">（AI 助手）</span></h2>
@@ -366,14 +358,13 @@ function renderNav() {
 
 function render() {
   const r = state.route;
+  if (r === 'ai') { go('plugin/' + AI_PLUGIN_ID); return; } /* old bookmark */
   const page = r.startsWith('plugin/') ? 'plugin' : r;
   document.querySelectorAll('section.page').forEach((s) => s.classList.toggle('on', s.id === 'page-' + page));
   renderNav();
   if (page === 'host') {
     $('port').value = state.config.server.port;
     $('allow').value = (state.config.server.allow || []).join('\n');
-  } else if (page === 'ai') {
-    renderAi();
   } else if (page === 'wallpaper') {
     refreshWallpaper();
   } else if (page === 'order') {
@@ -394,8 +385,15 @@ $('saveHost').onclick = async () => {
   } catch (e) { toast('保存失败：' + e.message, true); }
 };
 
-/* ---------------- AI / prompts ---------------- */
-function renderAi() {
+/* ---------------- AI / prompts (shown only under the AI assistant card) ---------------- */
+const AI_PLUGIN_ID = '@gagapony/ai-assistant';
+
+function renderAiPanel(id) {
+  const show = id === AI_PLUGIN_ID;
+  $('plAiCard').style.display = show ? '' : 'none';
+  $('plPromptsCard').style.display = show ? '' : 'none';
+  $('plPetCard').style.display = show ? '' : 'none';
+  if (!show) return;
   if (!state.aiDraft) state.aiDraft = clone(state.ai.config || {});
   if (!state.aiPrompts) state.aiPrompts = clone(state.ai.prompts || {});
   renderJsonForm($('aiForm'), state.aiDraft);
@@ -437,9 +435,10 @@ async function saveAi(promptsToo) {
   try {
     await postJson('/api/ai', { config: state.aiDraft, prompts: state.aiPrompts });
     toast(promptsToo ? '提示词已保存' : 'AI 配置已保存');
-    state.aiDraft = null;
-    state.aiPrompts = null;
-    await reload();
+    state.ai = await api('/api/ai');
+    state.aiDraft = clone(state.ai.config || {});
+    state.aiPrompts = clone(state.ai.prompts || {});
+    renderAiPanel(AI_PLUGIN_ID);
   } catch (e) { toast('保存失败：' + e.message, true); }
 }
 $('aiSave').onclick = () => saveAi(false);
@@ -538,7 +537,7 @@ function renderPlugin(id) {
   renderJsonForm($('plConfigForm'), curConfig);
   renderJsonForm($('plStyleForm'), curStyle);
 
-  $('plPetCard').style.display = p.id === '@gagapony/ai-assistant' ? '' : 'none';
+  renderAiPanel(p.id);
   $('plPetUp').onclick = async () => {
     const f = $('plPetFile').files[0];
     if (!f) { toast('先选择一张 PNG / JPG 图片', true); return; }
