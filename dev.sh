@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One-shot entry point: ./dev.sh <cmd> [args] runs inside the dev container.
 #
-#   ./dev.sh x86                 compile (x86 | arm64 | noweb | both | all)
+#   ./dev.sh x86_64              compile (x86_64 | aarch64 | armv7l | noweb | all)
+#   ./dev.sh package all         build release archives in Project/dist/
 #   ./dev.sh run --w 1280 --h 800
 #   ./dev.sh run-bg              background, prints the url
 #   ./dev.sh logs | stop | selftest | clean
@@ -48,11 +49,12 @@ usage() {
     cat <<EOF
 usage: ./dev.sh <command> [args]     (everything runs inside the dev container)
 
-  x86 | arm64 | noweb | both | all   compile
-  run [--w N --h N ...]              compile and run in the foreground
-  run-bg [args]                      compile and run in the background
-  logs | stop | clean                follow log / stop app / remove build/
-  selftest                           x86 + aarch64(qemu) + no-web
+  x86_64 | aarch64 | armv7l | all    compile one architecture or all
+  package <arch|all>                 build and create dist/homectl-*.tar.gz
+  run [--w N --h N ...]              compile the host architecture and run it
+  run-bg [args]                      compile the host architecture and run in background
+  logs | stop | clean                follow log / stop app / remove build/ and dist/
+  selftest [<arch>|all]              build and run self-tests
   shell                              bash inside the container
   up | down | rebuild | deploy | status
   bridge                             start the 小禾 bridge (mock mode, port 8787)
@@ -95,9 +97,14 @@ status)
     exec_in "$@"
     ;;
 
-x86 | arm64 | noweb | both | all | selftest | clean)
+x86_64 | x86 | amd64 | aarch64 | arm64 | armv7l | armv7 | armhf | arm | noweb | both | all | selftest | clean)
     ensure_up
     exec_in ./build.sh "$cmd" "$@"
+    ;;
+
+package)
+    ensure_up
+    exec_in ./build.sh package "$@"
     ;;
 
 run | run-bg | logs | stop)

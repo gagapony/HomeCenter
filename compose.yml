@@ -1,7 +1,8 @@
 # HomeCtl dev environment.
 #
 # 日常都用 ./dev.sh 这个一键脚本（它只做 docker compose exec，不会重建镜像）：
-#   ./dev.sh x86                 # 编译
+#   ./dev.sh x86_64              # 编译（x86_64 / aarch64 / armv7l）
+#   ./dev.sh package all         # 生成 dist/ 下三架构发布包
 #   ./dev.sh run [--w N --h N]   # 前台跑，Ctrl-C 退出
 #   ./dev.sh run-bg              # 后台跑，打印访问地址；./dev.sh logs / stop
 #   ./dev.sh selftest
@@ -10,9 +11,9 @@
 #   ./dev.sh up | down | rebuild | deploy | status
 #
 # 等价的手写命令：
-#   docker compose up -d && docker compose exec dev ./build.sh x86
+#   docker compose up -d && docker compose exec dev ./build.sh x86_64
 #
-# 可部署镜像（只带 libc + 字体，不带编译器）：
+# 可部署镜像（自包含二进制、Web、插件、配置和字体，不带编译器）：
 #   docker compose --profile deploy up -d --build app
 #
 # 屏幕：容器内 10800(-10810) 映射到本机同端口，http://<本机IP>:10800/

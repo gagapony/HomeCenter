@@ -5,6 +5,26 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Canonical target architecture. Toolchain files set CMAKE_SYSTEM_PROCESSOR;
+# this is also the suffix used for plugins and release artifacts.
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" HC_PROCESSOR)
+if(HC_PROCESSOR MATCHES "^(x86_64|amd64|x86)$")
+  set(HC_ARCH x86_64)
+elseif(HC_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  set(HC_ARCH aarch64)
+elseif(HC_PROCESSOR MATCHES "^(armv7l|armv7|arm|armhf)$")
+  set(HC_ARCH armv7l)
+else()
+  message(FATAL_ERROR
+    "Unsupported target architecture '${CMAKE_SYSTEM_PROCESSOR}'. "
+    "Use one of: x86_64, aarch64, armv7l.")
+endif()
+
+set(HOMECTL_TARGET_ARCH "${HC_ARCH}" CACHE STRING
+    "Target architecture label (derived from CMAKE_SYSTEM_PROCESSOR)" FORCE)
+set_property(CACHE HOMECTL_TARGET_ARCH PROPERTY STRINGS x86_64 aarch64 armv7l)
+message(STATUS "HomeCtl target architecture: ${HOMECTL_TARGET_ARCH}")
+
 # LVGL source tree, e.g. -DLVGL_DIR=/opt/lvgl
 if(NOT LVGL_DIR)
   set(LVGL_DIR "$ENV{LVGL_DIR}")
@@ -66,6 +86,8 @@ add_library(config_core STATIC
   src/plugin/plugin_host.c
 )
 target_link_libraries(config_core PUBLIC hal_core ${CMAKE_DL_LIBS} pthread)
+target_compile_definitions(config_core PRIVATE
+  HOMECTL_PLUGIN_ARCH="${HOMECTL_TARGET_ARCH}")
 
 # assistant service layer
 add_library(ai_core STATIC
@@ -91,12 +113,13 @@ function(add_hc_plugin target dest_dir)
   target_compile_options(${target} PRIVATE ${HC_WARNINGS})
   set_target_properties(${target} PROPERTIES
     PREFIX ""
-    OUTPUT_NAME "page-${CMAKE_SYSTEM_PROCESSOR}"
+    OUTPUT_NAME "page-${HOMECTL_TARGET_ARCH}"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugin-modules/${target}")
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/plugins/${dest_dir}"
     COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:${target}>"
-            "${CMAKE_CURRENT_SOURCE_DIR}/plugins/${dest_dir}/page-${CMAKE_SYSTEM_PROCESSOR}.so")
+            "${CMAKE_CURRENT_SOURCE_DIR}/plugins/${dest_dir}/page-${HOMECTL_TARGET_ARCH}.so")
+  install(TARGETS ${target} LIBRARY DESTINATION "plugins/${dest_dir}")
 endfunction()
 
 add_hc_plugin(plugin_printer "@gagapony/3d-printer"
@@ -152,3 +175,48 @@ add_custom_command(TARGET homectl POST_BUILD
           "${CMAKE_CURRENT_SOURCE_DIR}/web" "$<TARGET_FILE_DIR:homectl>/web"
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:homectl>/assets")
+
+# --- release/install tree ---------------------------------------------------
+# `cmake --install` (and CPack) produces a self-contained runtime directory:
+# binary, web UI, walls, config, plugins, font and README.
+install(TARGETS homectl RUNTIME DESTINATION .)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/web" DESTINATION .)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets" DESTINATION .)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/plugins/" DESTINATION plugins
+        PATTERN "*.so" EXCLUDE)
+install(FILES
+          "${CMAKE_CURRENT_SOURCE_DIR}/config/config.json"
+          "${CMAKE_CURRENT_SOURCE_DIR}/config/ai.example.json"
+        DESTINATION config)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/config/prompts" DESTINATION config)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/README.md" DESTINATION .)
+
+set(HOMECTL_FONT_FILE "" CACHE FILEPATH
+    "TrueType font bundled into the runtime tree (font.ttf)")
+if(NOT HOMECTL_FONT_FILE)
+  foreach(_hc_font
+      "${CMAKE_CURRENT_SOURCE_DIR}/assets/font.ttf"
+      "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
+    if(EXISTS "${_hc_font}")
+      set(HOMECTL_FONT_FILE "${_hc_font}")
+      break()
+    endif()
+  endforeach()
+endif()
+if(HOMECTL_FONT_FILE)
+  install(FILES "${HOMECTL_FONT_FILE}" DESTINATION . RENAME font.ttf)
+else()
+  message(WARNING
+    "No TrueType font found; packaged builds will use the built-in LVGL font")
+endif()
+
+# --- CPack ------------------------------------------------------------------
+set(CPACK_PACKAGE_NAME "homectl")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "HomeCtl LVGL home control panel")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_FILE_NAME
+    "homectl-${PROJECT_VERSION}-linux-${HOMECTL_TARGET_ARCH}")
+set(CPACK_GENERATOR "TGZ")
+set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
+set(CPACK_PACKAGE_CHECKSUM "SHA256")
+include(CPack)

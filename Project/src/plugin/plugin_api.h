@@ -14,7 +14,7 @@
  *   config.json   user settings handled by the admin page (config_get)
  *   style.json    style overrides applied by the host: accent, accent2
  *   icon.png      optional sidebar icon
- *   page-<arch>.so implementation (x86_64 / aarch64), or page.so */
+ *   page-<arch>.so implementation (x86_64 / aarch64 / armv7l), or page.so */
 #ifndef HC_PLUGIN_API_H
 #define HC_PLUGIN_API_H
 

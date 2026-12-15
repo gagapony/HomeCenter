@@ -1,3 +1,7 @@
 build/
+dist/
 *.o
 .git
+plugins/**/page-*.so
+plugins/**/page.so
+config/ai.json

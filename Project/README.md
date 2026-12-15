@@ -1,6 +1,7 @@
 # HomeCtl
 
-家庭中控的 LVGL 框架。同一份 C 代码：x86 桌面验证、aarch64 交叉编译、无图形界面（无 X11 / Wayland / SDL）。
+家庭中控的 LVGL 框架。同一份 C 代码，显式构建 x86_64 / aarch64 / armv7l 三种 Linux 架构，
+无图形界面（无 X11 / Wayland / SDL）。
 
 ```
    app/          主循环、参数、自检           ← 不认识“屏幕去哪儿了”
@@ -20,7 +21,37 @@ shutdown）。app 只拿到这个结构体指针，UI 完全不知道有没有�
 
 零第三方运行依赖：libc + pthread + lvgl。没有 SDL / VNC / Xvfb。
 
-## 开发流程：compose 常驻，只 exec
+## macOS：Apple container（原生容器，不使用 Docker Compose）
+
+macOS 26+ / Apple silicon 上可以直接用 Apple 的 `container` 工具，不需要 Docker Desktop。
+`apple-dev.sh` 对应 `dev.sh` 的开发流程。Apple container 目前没有官方 Compose 实现，
+所以这个平台请用下面的原生命令，而不是 `docker compose`：
+
+```bash
+brew install container
+container system start --enable-kernel-install    # 首次安装默认 Linux 内核
+./apple-dev.sh up                                 # 首次会自动构建开发镜像
+./apple-dev.sh x86_64
+./apple-dev.sh run-bg
+./apple-dev.sh package all                        # 三架构发布包在 Project/dist/
+open http://localhost:10800/
+```
+
+- 首次 `up` 会构建 Ubuntu 24.04 开发镜像（cmake/ninja、交叉编译器、LVGL），之后复用
+  `homectl-dev` 容器；`Project/` 以 bind mount 方式挂到 `/work`。
+- 命令与 `dev.sh` 基本一致：`x86_64` / `aarch64` / `armv7l` / `package` / `selftest` /
+  `run` / `run-bg` / `shell` / `up` / `down` / `rebuild` / `status` / `--`。
+- 每个架构显式使用自己的交叉工具链和 `build/<arch>` 目录；`x86` 不会在 Apple silicon
+  上复用 aarch64 产物。跨架构自检由 qemu 执行。
+- 投屏端口发布到宿主的 IPv4 接口，`http://localhost:10800/` 和局域网地址都可访问。
+- 可选 bridge：`./apple-dev.sh bridge`，`bridge-logs` 看日志，`bridge-stop` 移除。应用容器
+  通过 vmnet 网关访问宿主 8787 端口上发布的 bridge；可用 `HOMECTL_BRIDGE` 覆盖。
+- 端口映射在建容器时确定；换端口用 `PORT=10805 ./apple-dev.sh down`，再
+  `PORT=10805 ./apple-dev.sh up`。`./apple-dev.sh status` 会打印容器状态和访问地址。
+
+Apple container 文档：<https://github.com/apple/container>。
+
+## 开发流程（Docker）：compose 常驻，只 exec
 
 目录：
 
@@ -35,19 +66,20 @@ mount，宿主机改完直接跑。
 
 ```bash
 cd HomeCtl
-./dev.sh x86            # 编译（增量，0.5 秒）；容器没起会自动 up
+./dev.sh x86_64         # 编译（增量）；容器没起会自动 up
 ./dev.sh run            # 前台跑，Ctrl-C 只退 app
 ./dev.sh run-bg         # 后台跑，打印访问地址，给平板/手机看
 ./dev.sh logs           # 跟日志
 ./dev.sh stop           # 停 app
-./dev.sh selftest       # x86 + arm64(qemu) + no-web
+./dev.sh selftest       # x86_64 + aarch64(qemu) + armv7l(qemu) + no-web
+./dev.sh package all    # 生成 dist/ 下三架构发布包
 ./dev.sh shell          # 进容器 bash
 ./dev.sh -- ls build    # 容器里执行任意命令
 ./dev.sh up | down | rebuild | deploy | status
 ```
 
 `dev.sh` 只是 `docker compose exec` 的薄包装，不会重建镜像；等价手写：
-`docker compose exec dev ./build.sh x86`。
+`docker compose exec dev ./build.sh x86_64`。
 
 容器内 10800-10810 已映射到本机，所以打开 `http://<本机IP>:10800/`（不是
 localhost），局域网设备直接访问。换端口：`PORT=10805 docker compose exec dev ./build.sh run-bg`。
@@ -58,15 +90,65 @@ localhost），局域网设备直接访问。换端口：`PORT=10805 docker comp
 
 | 命令 | 作用 |
 |------|------|
-| `x86` / `arm64` / `noweb` / `both` / `all` | 编译到 `build/<名字>` |
-| `run [--w N --h N ...]` | 编译 x86 并前台运行 |
-| `run-bg [args]` | 编译 x86 并后台运行，日志 `build/run.log` |
+| `x86_64` / `aarch64` / `armv7l` | 编译到独立的 `build/<arch>` |
+| `all` | 编译三架构发布目标 |
+| `package <arch\|all>` | 构建并用 CMake install / CPack 生成 `dist/homectl-*.tar.gz` |
+| `run [--w N --h N ...]` | 编译宿主架构并前台运行 |
+| `run-bg [args]` | 编译宿主架构并后台运行，日志 `build/run.log` |
 | `logs` / `stop` | 跟日志 / 停 app |
-| `selftest` | x86 + aarch64(qemu) + no-web 自检 |
-| `clean` | 删 `build/` |
+| `selftest [arch\|all]` | 自检；默认三架构 + no-web，跨架构走 qemu |
+| `clean` | 删 `build/` 和 `dist/` |
 
 环境变量：`PORT`（默认 10800）`JOBS`，以及给 app 的 `HOMECTL_W` `HOMECTL_H`
 `HOMECTL_DISPLAY` `HOMECTL_ASSETS` `HOMECTL_FONT`。
+
+`x86` / `arm64` / `arm` 保留为 `x86_64` / `aarch64` / `armv7l` 的命令别名；别名不会改变
+目标架构，也不会复用另一个架构的构建缓存。
+
+## 架构与发布产物
+
+每个目标使用独立 toolchain 和 build directory。配置阶段会核对 `CMakeCache.txt` 里的
+目标架构和工具链，发现复用错误会直接拒绝：
+
+| 目标 | 工具链 | 构建目录 | 插件 |
+|------|--------|----------|------|
+| `x86_64` | `cmake/toolchain-x86_64.cmake`（`x86_64-linux-gnu-gcc`） | `build/x86_64/` | `page-x86_64.so` |
+| `aarch64` | `cmake/toolchain-aarch64.cmake`（`aarch64-linux-gnu-gcc`） | `build/aarch64/` | `page-aarch64.so` |
+| `armv7l` | `cmake/toolchain-armv7l.cmake`（`arm-linux-gnueabihf-gcc`） | `build/armv7l/` | `page-armv7l.so` |
+
+`armv7l` 是 32 位 ARMv7 hard-float（`armhf`）目标。`selftest` 会分别构建并执行三套二进制，
+不是拿宿主二进制代替。
+
+```bash
+./build.sh x86_64
+./build.sh aarch64
+./build.sh armv7l
+./build.sh selftest                 # 三架构 + no-web
+./build.sh selftest armv7l          # 只测一个目标
+./build.sh package all              # 生成 dist/ 下三个 tar.gz 和 SHA256
+```
+
+发布包通过 `cmake --install` 生成独立运行目录，再由 CPack 打成
+`dist/homectl-<version>-linux-<arch>.tar.gz`。解压后包含：
+
+```
+homectl-0.1.0-linux-<arch>/
+├── homectl
+├── font.ttf
+├── web/
+├── assets/
+├── config/config.json, ai.example.json, prompts/
+├── plugins/@gagapony/*/        # 清单/图片 + 仅当前架构的 page-<arch>.so
+└── README.md
+```
+
+解压后进入目录运行 `./homectl` 即可（运行时目录用相对路径，`font.ttf` 由安装树提供）。
+`dist/` 是构建产物，已在 `.gitignore` 中忽略；仓库不提交二进制。GitHub Actions 工作流
+`.github/workflows/build.yml` 会按三架构矩阵构建、自检并上传 artifact。
+
+发布包动态链接 `libc` / `libm`，由 Ubuntu 24.04 交叉工具链构建；目标设备需要兼容的 glibc
+（当前二进制引用到 `GLIBC_2.34`）。如果目标板系统更老，应换用对应 SDK/toolchain 重新构建，
+或另行做静态链接。`lvgl`、插件和字体已经打进发布包，不需要在目标机上安装。
 
 ## 工程结构（分层）
 
@@ -168,7 +250,7 @@ plugins/@owner/name/plugin.json             插件清单：id / name / version /
 plugins/@owner/name/config.json             插件配置（每张卡片自己的配置项，宿主交还给实现）
 plugins/@owner/name/style.json              插件样式：accent / accent2（#rrggbb）
 plugins/@owner/name/icon.png                可选，左侧栏图标（没有则用标题首字徽标）
-plugins/@owner/name/page-x86_64.so          原生插件实现（每架构一份；也支持 page.so）
+plugins/@owner/name/page-<arch>.so          原生插件实现（x86_64 / aarch64 / armv7l；也支持 page.so）
 plugins/@owner/name/card.png                图片类插件的图片
 ```
 
@@ -226,7 +308,7 @@ const hc_plugin_t *hc_plugin_entry(void);       /* 每个 .so 导出这一个符
 宿主提供的 `hc_host_api_t`：`config_get(key, def)`（读该插件 `config.json`）、`log(msg)`、
 `plugin_id` / `plugin_dir`。实现里照常用 `ui/core/ui.h` 的控件和 `CFG` token；**不要链接 lvgl/ui_core**
 （主程序 `ENABLE_EXPORTS` 导出了这些符号，dlopen 时解析）。仓库里 CMake 的 `add_hc_plugin(...)`
-就是模板：编出 `page-${CMAKE_SYSTEM_PROCESSOR}.so` 并复制进对应插件目录（`.so` 已 gitignore）。
+就是模板：编出 `page-${HOMECTL_TARGET_ARCH}.so` 并复制进对应插件目录（`.so` 已 gitignore）。
 
 写一个原生插件的最小步骤：
 
@@ -415,13 +497,14 @@ host 配置示例（首次运行不存在时会自动生成）：
 编译期关掉 —— 没有 socket、没有 http、不创建任何线程（pthread 只用于触摸队列的锁）：
 
 ```bash
-docker compose exec dev ./build.sh noweb    # 等价 -DHOMECTL_WITH_WEB=OFF
+docker compose exec dev ./build.sh noweb    # 宿主架构 + -DHOMECTL_WITH_WEB=OFF
 docker compose exec dev ./build/noweb/homectl --selftest
 ```
 
 运行期选择：`--display web|none`（`HOMECTL_DISPLAY`），`--port 0` 等同关闭。
 
-`./build.sh selftest` 会把 no-web 版本也编译并跑一遍，防止耦合偷偷长回来。
+`noweb` 是宿主架构的解耦检查，不是发布目标；`./build.sh selftest` 默认也会把 no-web
+版本编译并跑一遍，防止耦合偷偷长回来。
 
 投屏协议（`output/web/web.c` 顶部注释）：服务端先发 `{"w":800,"h":480}`，之后
 `type=1 | u16 x | u16 y | u16 w | u16 h | RGB565 小端像素` 的脏矩形；浏览器回传
@@ -557,9 +640,10 @@ python3 scripts/ws_probe.py --png /tmp/mid.png --hold --drag 0.8,0.5,0.45,0.5
 ## 部署镜像
 
 ```bash
-docker compose --profile deploy up -d --build app   # 只带 libc + 字体 + assets，约 141MB
-# 或
-docker run -d -p 10800:10800 homectl
+docker compose --profile deploy up -d --build app   # 自包含二进制/Web/插件/配置/字体
+# 或直接跑发布包（目标架构匹配即可）
+tar xzf homectl-0.1.0-linux-aarch64.tar.gz
+cd homectl-0.1.0-linux-aarch64 && ./homectl
 ```
 
 ## 已知限制
@@ -579,5 +663,5 @@ docker run -d -p 10800:10800 homectl
   `--display none` 就行，UI 不用动。
 - 页面图片运行时解码（方便迭代）；真机上建议预转 RGB565 二进制省 CPU 和内存。
 - 页面内容、HA/米家/打印机数据接入都还没做（AI 页已接 bridge 演示链路）。
-- 毛玻璃是软件渲染：静态界面很省，但拖动大动画时 800x480 会吃满一个核（x86 仿真
+- 毛玻璃是软件渲染：静态界面很省，但拖动大动画时 800x480 会吃满一个核（x86_64 仿真
   数据；真机 ARM 会更慢，必要时把 `UI_DISPLAY_BLUR` / `UI_WIDGET_BLUR` 调小或关掉）。

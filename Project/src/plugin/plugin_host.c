@@ -19,13 +19,21 @@
 #define PLUGIN_STYLE "style.json"
 #define ENTRY_SYMBOL "hc_plugin_entry"
 
-#if defined(__aarch64__)
-#define PLUGIN_ARCH "aarch64"
-#elif defined(__x86_64__)
-#define PLUGIN_ARCH "x86_64"
+/* CMake passes the same canonical label used to name page-<arch>.so. The
+ * preprocessor fallback keeps manual builds working. */
+#ifndef HOMECTL_PLUGIN_ARCH
+#if defined(__x86_64__)
+#define HOMECTL_PLUGIN_ARCH "x86_64"
+#elif defined(__aarch64__)
+#define HOMECTL_PLUGIN_ARCH "aarch64"
+#elif defined(__arm__)
+#define HOMECTL_PLUGIN_ARCH "armv7l"
 #else
-#define PLUGIN_ARCH "unknown"
+#define HOMECTL_PLUGIN_ARCH "unknown"
 #endif
+#endif
+
+#define PLUGIN_ARCH HOMECTL_PLUGIN_ARCH
 
 static struct {
     pthread_mutex_t mu;

@@ -1,0 +1,57 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: linux-${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64, armv7l]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build dev image
+        run: |
+          docker build \
+            --target dev \
+            --tag homectl-dev \
+            --file Project/docker/Dockerfile \
+            Project
+
+      - name: Test ${{ matrix.arch }}
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --workdir /work \
+            --volume "$PWD/Project:/work" \
+            homectl-dev \
+            ./build.sh selftest "${{ matrix.arch }}"
+
+      - name: Package ${{ matrix.arch }}
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --workdir /work \
+            --volume "$PWD/Project:/work" \
+            homectl-dev \
+            ./build.sh package "${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: homectl-linux-${{ matrix.arch }}
+          path: Project/dist/homectl-*-linux-${{ matrix.arch }}.tar.gz*
+          if-no-files-found: error
