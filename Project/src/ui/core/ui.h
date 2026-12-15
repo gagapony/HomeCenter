@@ -3,7 +3,7 @@
 
 /* Umbrella header for page modules: theme tokens, page contract, widgets,
  * sheets, deck and shell. Pages include only this. */
-#include "ui/core/deck.h"
+#include "ui/core/stage.h"
 #include "ui/core/page.h"
 #include "ui/core/sheet.h"
 #include "ui/core/status_bar.h"

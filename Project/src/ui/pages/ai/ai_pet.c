@@ -3,6 +3,8 @@
 #include "ui/core/ui.h"
 #include "ui/core/ui_params.h"
 
+#include <string.h>
+
 static struct {
     lv_obj_t *eyes[2];
     lv_obj_t *mouth;
@@ -130,4 +132,10 @@ void ai_pet_build(lv_obj_t *parent, lv_event_cb_t on_tap, void *user_data)
     lv_obj_align(pet.mouth, LV_ALIGN_CENTER, 0, CFG.pet_mouth_y);
 
     pet.timer = lv_timer_create(pet_tick, UI_AI_PET_TICK_MS, NULL);
+}
+
+void ai_pet_deinit(void)
+{
+    if (pet.timer) lv_timer_delete(pet.timer);
+    memset(&pet, 0, sizeof(pet));
 }

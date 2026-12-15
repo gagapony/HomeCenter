@@ -6,6 +6,7 @@
 #include "ui/core/ui.h"
 
 static lv_obj_t *lbl_clock, *lbl_date, *lbl_greet;
+static lv_timer_t *clock_timer;
 
 static void clock_tick(lv_timer_t *t)
 {
@@ -65,6 +66,13 @@ void ai_clock_build(lv_obj_t *parent, int gap, int pad)
     lbl_date = ui_label(r, "", CFG.font_small, CFG.text_dim);
     lbl_greet = ui_label(card, "", CFG.font_small, CFG.text_dim);
 
-    lv_timer_create(clock_tick, 1000, NULL);
+    clock_timer = lv_timer_create(clock_tick, 1000, NULL);
     clock_tick(NULL);
+}
+
+void ai_weather_deinit(void)
+{
+    if (clock_timer) lv_timer_delete(clock_timer);
+    clock_timer = NULL;
+    lbl_clock = lbl_date = lbl_greet = NULL;
 }

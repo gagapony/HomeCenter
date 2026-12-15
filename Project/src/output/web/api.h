@@ -7,8 +7,8 @@
  *   GET  /api/config                 host config
  *   POST /api/config                 {"pages":[...],"server":{"allow":[...],"port":N}}
  *   GET  /api/plugins                plugins + per-plugin title/subtitle/status
- *   POST /api/plugins/config/ID      plugin config JSON body -> config.json
- *   POST /api/plugins/install        {"id":"@owner/name","files":[{name,text|base64}]}
+ *   POST /api/plugins/save/ID        {"config":{..},"style":{..}} -> config/style json
+ *   POST /api/plugins/install        {"id":"@owner/name","files":[{name,text|base64}]} (text or base64)
  *   POST /api/plugins/remove/ID      delete plugin folder
  *   GET  /api/wallpaper              current wallpaper file
  *   POST /api/wallpaper              raw jpg/png body -> assets/wallpaper-upload.*

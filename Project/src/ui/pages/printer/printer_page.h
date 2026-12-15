@@ -1,9 +1,11 @@
 #ifndef PAGE_PRINTER_H
 #define PAGE_PRINTER_H
 
-#include "ui/core/page.h"
+#include "lvgl.h"
 
-/* 3D printer page (draws its own widgets; layout ported from KSDIY-F101). */
-extern const ui_page_t page_printer;
+/* 3D printer page (draws its own widgets; layout ported from KSDIY-F101).
+ * Loaded as the native plugin @gagapony/3d-printer. */
+void printer_page_build(lv_obj_t *parent);
+void printer_page_destroy(void);
 
 #endif

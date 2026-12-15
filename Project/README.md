@@ -73,48 +73,41 @@ localhost），局域网设备直接访问。换端口：`PORT=10805 docker comp
 ```
 src/main.c                  解析参数，交给 app
 src/app/                    config（命令行/env）、app（主循环 + 组合根 + 页面装配）、selftest
-src/config/                 ★ 配置与插件：
-  config.{c,h}                host config（config/config.json）、插件扫描、保存、变更通知
-  json.{c,h}                  极简 JSON DOM（解析 + 生成），无第三方依赖
+src/config/                 host 配置：
+  config.{c,h}                config/config.json（端口、白名单、壁纸、卡片顺序）、变更通知
+  json.{c,h}                  极简 JSON DOM（解析 + 序列化），无第三方依赖
+  fsutil.{c,h}                小工具：原子写文件、递归删目录、base64 解码等
+src/plugin/                 ★ 插件体系（接口 + 宿主 + ABI）：
+  plugin_api.h                ★ 插件 ABI（v1）：hc_host_api_t / hc_plugin_t / hc_plugin_entry
+  plugin_host.{c,h}           扫描 plugins、解析清单/配置/样式、dlopen/dlclose、管理接口
 src/hal/                    screen(帧缓冲+lvgl display)、input(触摸)、fs(路径 + 资源写入)
 src/output/                 可选的屏幕输出：none / web/*
-  web/web.c                   投屏 websocket + 静态文件
+  web/web.c                   投屏 websocket + 静态文件 + 白名单校验
   web/api.c                   JSON 管理接口（/api/*）
 src/ai/                     助手服务层：ai_state（状态机）、ai_client（bridge 客户端）
 src/ui/core/                与页面无关的 UI 基建：
-  ui_params.h                 ★ 全部 UI 参数（尺寸比例/毛玻璃参数/圆角/间距/字体/颜色/动画）
+  ui_params.h                 ★ 全部 UI 参数（尺寸比例/毛玻璃参数/圆角/间距/字体/颜色）
   theme.{c,h}                 把 ui_params.h 换算成 CFG 像素 token，安装 lvgl 主题
-  glass.{c,h}                 毛玻璃表面（层 2 显示层 / 层 3 控件层）
-  background.{c,h}            层 1：壁纸（解码缓存 + 压暗）
+  glass.{c,h}                 毛玻璃表面（显示层 / 控件层）
+  background.{c,h}            壁纸层（解码缓存 + 压暗）
   widgets.{c,h}               label/row/col/button_ex/icon_button/bar/dot/card/panel/slider/switch
   sheet.{c,h}                 模态弹窗（毛玻璃面板）
-  page.h                      ui_page_t 页面契约（title/subtitle/image/build）
-  deck.{c,h}                  卡片堆叠、手势、底部整条、标题栏；支持运行时重建
+  page.h                      ui_page_t 页面描述（title/subtitle/image/icon/build/ctx）
+  stage.{c,h}                 ★ 左侧导航栏 + 右侧页面舞台（取代旧卡片堆叠）
   status_bar.{c,h}            顶部状态栏（时间 / wifi / 电量，毛玻璃）
-  shell.{c,h}                 ui_shell_init：theme + background + deck + status bar
+  shell.{c,h}                 ui_shell_init：theme + background + stage + status bar
   ui.h                        页面只需要 include 这一个
-src/ui/pages/<name>/        内置页面模块（控件绘制）：
-  printer/                    3D 打印机：printer_page.c + printer_sheets.c
-  ai/                         AI 助手：ai_page.c + ai_pet.c + ai_weather.c
-config/config.json          host 主配置（端口、白名单、壁纸、卡片顺序）
-plugins/@owner/name/        卡片插件目录（见下）
+src/ui/pages/<name>/        内置页面的实现（编译成插件 .so，不链进主程序）：
+  printer/                    3D 打印机：plugin_printer.c + printer_page.c + printer_sheets.c
+  ai/                         AI 助手：plugin_ai.c + ai_page.c + ai_pet.c + ai_weather.c
+config/config.json          host 主配置
+plugins/@owner/name/        插件目录（见下）
 services/bridge/bridge.py   小禾 bridge（家里服务器，Python 标准库）
 web/index.html              投屏客户端；web/admin.html 管理后台
 ```
 
-依赖方向只能往下，不能回头：
-
-```
-main ─▶ app ─┬─▶ config ─▶ (json, stdio)
-             ├─▶ ui/pages/<name> ─▶ ui/core ─▶ lvgl
-             ├─▶ hal ─▶ lvgl / 宿主
-             └─▶ output ─▶ hal/screen + config(API) + socket/线程
-```
-
-- 页面模块对外只暴露一个 `extern const ui_page_t page_xxx;`；谁显示、按什么顺序显示、
-  标题副标题是什么，全由 `app`（组合根）根据 config + 插件目录装配成 `ui_page_t` 列表。
-- deck（卡片/手势/标题栏）、状态栏属于 core，页面不重复实现导航和 chrome。
-- 卡片上**没有设置按钮**：所有配置在网页后台（`/admin`）。设置页也已删除。
+依赖方向只能往下：`app → config/plugin_host`、`app → ui/core`、`app → output → hal/screen`；
+插件 .so 在运行时由 `dlopen` 加载，使用主程序导出的 lvgl / ui_core / ai_core 符号（不重复链接 lvgl）。
 
 ## UI 参数集中在 ui_params.h
 
@@ -145,10 +138,8 @@ main ─▶ app ─┬─▶ config ─▶ (json, stdio)
 - 每个玻璃表面用 lvgl 的 `blur_backdrop`（真实背景模糊）+ 半透明 `bg_opa` +
   细节描边独立渲染：**两个玻璃卡片重叠时，上层再模糊/染色一次，效果自然叠加**，
   拖动卡片时能看到透明度和模糊的层次。
-- 每张卡片分成两个对象：**玻璃底板（plate）** 是屏幕层里不缩放的普通矩形，只随 deck
-  缩放改 `size/pos/radius`，所以任何缩放比例下 lvgl 都能对它做真实的背景模糊；上层
-  **内容卡片** 背景透明、只负责 `transform_scale` 缩放内容。这样拖动时卡片也是
-  毛玻璃，而不是只剩半透明。
+- 界面上的三个玻璃面（状态栏、左侧导航栏、右侧舞台卡片）互不重叠、各自独立模糊；
+  舞台里的控件（卡片、按钮、进度条等）是第三层玻璃，叠在舞台卡片之上，再次模糊/染色叠加。
 - 壁纸加载：启动/上传后把 jpg（tjpgd）或 png（lodepng）整张解码成 RGB888 缓存，
   按 `LV_IMAGE_ALIGN_COVER` 铺满屏幕（不拉伸变形，超出裁掉）。
 
@@ -158,23 +149,26 @@ main ─▶ app ─┬─▶ config ─▶ (json, stdio)
 - 默认壁纸 `assets/wallpaper.jpg`：北宋 王希孟《千里江山图》局部（公有领域，
   Wikimedia Commons），可用后台替换。
 
-## 配置与插件（config/ + plugins/）
+## 配置目录（config/ + plugins/）
 
 ```
-config/config.json                         host 主配置
-plugins/@gagapony/3d-printer/plugin.json   插件清单（id / name / version / type / description）
-plugins/@gagapony/3d-printer/config.json   插件配置（title / subtitle，image 类型加 image）
-plugins/@gagapony/home-dashboard/card.png  插件资源
+config/config.json                          host 主配置
+plugins/@owner/name/plugin.json             插件清单：id / name / version / type / impl / icon / description
+plugins/@owner/name/config.json             插件配置（每张卡片自己的配置项，宿主交还给实现）
+plugins/@owner/name/style.json              插件样式：accent / accent2（#rrggbb）
+plugins/@owner/name/icon.png                可选，左侧栏图标（没有则用标题首字徽标）
+plugins/@owner/name/page-x86_64.so          原生插件实现（每架构一份；也支持 page.so）
+plugins/@owner/name/card.png                图片类插件的图片
 ```
 
 **目录命名**：`plugins/@owner/name/`（npm scoped package 风格，如 `@gagapony/3d-printer`）。
-对比过：VSCode 的 `publisher.name`、Go modules 的 `github.com/owner/repo`、扁平 `owner-repo`；
-`@scope/name` 一眼看出归属、不会和名字里的 `-` 混淆、是大家熟悉的形式，所以用它。
-插件 id 就是 `@owner/name`，和目录一一对应（`plugin.json` 里的 `id` 必须一致，否则报错）。
+对比过 VSCode `publisher.name`、Go modules `github.com/owner/repo`、扁平 `owner-repo`：
+`@scope/name` 归属清晰、不会和名字里的 `-` 混淆、是通用习惯。插件 id 就是 `@owner/name`，必须与目录一致。
 
-**配置格式**：JSON。原因：后台是浏览器页面，`JSON.parse/stringify` 零成本；C 侧只需要一个
-很小的解析器（`src/config/json.c`，无第三方依赖）；TOML/YAML 在 C 里要么引库要么写更多解析代码。
-host 配置示例（首次运行不存在时会自动生成）：
+**格式**：JSON（后台是浏览器，解析/序列化零成本；C 侧只有一个 ~300 行的 `src/config/json.c`，
+无第三方依赖；TOML/YAML 在 C 里要引库或多写解析）。
+
+host 配置（缺失时自动生成）：
 
 ```json
 {
@@ -186,48 +180,89 @@ host 配置示例（首次运行不存在时会自动生成）：
 }
 ```
 
-- `server.port`：后台/投屏端口（`--port` > `HOMECTL_PORT` > 此值 > 10800；改端口重启生效）。
-- `server.allow`：访问白名单，支持单 IP 或 CIDR（`192.168.31.0/24`）；空数组 = 允许全部。对所有
-  HTTP 与 websocket 连接都生效，不在名单内返回 403。
-- `wallpaper`：最底层壁纸路径（后台上传会写 `assets/wallpaper-upload.<jpg|png>` 并更新这里）。
-- `pages`：卡片顺序 = 启用的插件 id 列表。改顺序/增删卡片都改这里。
+- `pages`：左侧导航栏中显示的卡片顺序 = 启用插件 id 列表。
+- `server.port`：后台/投屏端口（`--port` > `HOMECTL_PORT` > 此值 > 10800；改端口需重启）。
+- `server.allow`：访问白名单（IP 或 CIDR，如 `192.168.31.0/24`；空 = 全部允许），HTTP 与 websocket 都校验。
+- `wallpaper`：最底层壁纸路径（后台上传会写 `assets/wallpaper-upload.<jpg|png>` 并更新它）。
 
-**插件类型**：
+## 插件规范（样式 / 接口 / 实现）
 
-| type | 说明 |
-|------|------|
-| `builtin:printer` | 内置 3D 打印机页面（`src/ui/pages/printer/`） |
-| `builtin:ai` | 内置 AI 助手页面（`src/ui/pages/ai/`） |
-| `image` | 纯配置卡片：`config.json` 里 `image` 指 `card.png`，任意 JPG/PNG |
+一个插件 = **清单 + 配置 + 样式 + 实现 + 资源**：
 
-插件目录可以没有 `config.json`（默认 title=name），但 `image` 类型必须有图片。
+| 文件 | 角色 | 内容 |
+|------|------|------|
+| `plugin.json` | 清单 | `id`、`name`、`version`、`type`（`native` / `image`）、`impl`（实现基名，默认 `page`）、`icon`、`description` |
+| `config.json` | 配置 | 插件自己的键值（`title`/`subtitle` 由宿主显示；其余键插件通过 `host->config_get` 读写） |
+| `style.json` | 样式 | `accent` / `accent2`（`#rrggbb`）：宿主在创建页面时临时覆盖主题色，卡片内使用 `CFG.accent` 的控件自动跟着变（例：打印机插件用 `#00AE42`） |
+| `page-<arch>.so` | 实现 | 原生插件：`type = "native"`，导出 `hc_plugin_entry()`，实现 ABI v1 |
+| `card.png` 等 | 资源 | 图片类插件（`type = "image"`）的图片，由宿主内置的 image 实现渲染；图标放 `icon.png` |
+
+原生插件接口（`src/plugin/plugin_api.h`，ABI 版本 `HC_PLUGIN_ABI_VERSION = 1`）：
+
+```c
+typedef struct hc_plugin {
+    uint32_t abi_version;                       /* 必须 == 1 */
+    const char *id;                             /* 必须与插件目录 id 一致 */
+    const char *version;
+    bool (*create)(const hc_host_api_t *host, lv_obj_t *parent); /* 构建页面内容 */
+    void (*destroy)(void);                      /* 可选：清定时器/静态状态 */
+    void (*tick)(void);                         /* 可选：主循环回调 */
+} hc_plugin_t;
+
+const hc_plugin_t *hc_plugin_entry(void);       /* 每个 .so 导出这一个符号 */
+```
+
+宿主提供的 `hc_host_api_t`：`config_get(key, def)`（读该插件 `config.json`）、`log(msg)`、
+`plugin_id` / `plugin_dir`。实现里照常用 `ui/core/ui.h` 的控件和 `CFG` token；**不要链接 lvgl/ui_core**
+（主程序 `ENABLE_EXPORTS` 导出了这些符号，dlopen 时解析）。仓库里 CMake 的 `add_hc_plugin(...)`
+就是模板：编出 `page-${CMAKE_SYSTEM_PROCESSOR}.so` 并复制进对应插件目录（`.so` 已 gitignore）。
+
+写一个原生插件的最小步骤：
+
+```
+1. 在 plugins/@owner/name/ 放 plugin.json（type:"native", impl:"page"）
+2. 写 page.c：
+   #include "plugin/plugin_api.h"
+   #include "ui/core/ui.h"
+   static bool create(const hc_host_api_t *host, lv_obj_t *parent) {
+       const char *title = host->config_get("title", "未命名");
+       ui_card(parent, CFG.pad);  ui_label(parent, title, CFG.font, CFG.text);
+       return true;
+   }
+   static const hc_plugin_t P = { HC_PLUGIN_ABI_VERSION, "@owner/name", "1.0.0", create, NULL, NULL };
+   const hc_plugin_t *hc_plugin_entry(void) { return &P; }
+3. CMake: add_hc_plugin(my_plugin "@owner/name" plugins_src/page.c)
+   或手动编：cc -shared -fPIC -I Project/src -I /opt/lvgl/include ... -o page-x86_64.so page.c
+4. 后台「卡片顺序」添加这个 id，或直接刷新页面即热加载
+```
+
+热加载：插件文件（`plugin.json`/`config.json`/`style.json`/`.so`）或卡片顺序变化时，宿主在
+lvgl 线程依次执行：关闭弹窗 → 拆除页面控件 → 调用旧插件的 `destroy()` → `dlclose` → 重新扫描/加载
+→ 重建舞台。输出线程只写文件 + 置标志，不直接碰 lvgl。
 
 ## 管理后台
 
-`http://<本机IP>:10800/admin`（一个页面，四块，全部即时生效，不需要重启）：
+`http://<本机IP>:10800/admin`（全部即时生效，除端口外不用重启）：
 
 1. **主机设置**：端口、访问白名单。
 2. **最底层壁纸**：预览 + 上传 JPG/PNG。
-3. **卡片顺序**：上移/下移/移除/添加已安装插件 → 写 `pages` → 屏幕立即重建 deck。
-4. **插件配置**：每个插件的标题/副标题（以及卸载），保存即重绘；**安装插件**：选择或拖入
-   插件文件夹（`plugin.json` / `config.json` / `card.png`）→ 写入 `plugins/@owner/name/` →
-   热加载，然后在「卡片顺序」里添加即可显示。
+3. **卡片顺序**：上移/下移/移除/添加已安装插件 → 写 `pages` → 左侧导航立即重建。
+4. **插件配置**：每个插件的标题/副标题，以及样式（主色/辅色）→ 写 `config.json` / `style.json`；
+   可卸载。
+5. **安装插件**：选择或拖入插件文件夹（清单/配置/样式/图片/`page-<arch>.so`）→ 写入
+   `plugins/@owner/name/` → 热加载；再在「卡片顺序」里添加即可显示。
 
-管理接口（JSON，`src/output/web/api.c`）：
+管理接口（`src/output/web/api.c`）：
 
 | 方法 | 路径 | 作用 |
 |------|------|------|
 | GET | `/api/config` | 读 host 配置 |
 | POST | `/api/config` | `{"pages":[...],"server":{"port":N,"allow":[...]}}` |
-| GET | `/api/plugins` | 插件列表（含 title/subtitle/error/enabled） |
-| POST | `/api/plugins/config/<id>` | 覆盖插件 `config.json`（id 需 URL 编码） |
+| GET | `/api/plugins` | 插件列表（type/impl/title/subtitle/accent/error/enabled） |
+| POST | `/api/plugins/save/<id>` | `{"config":{...},"style":{...}}` → 写插件 `config.json` / `style.json` |
 | POST | `/api/plugins/install` | `{"id":"@owner/name","files":[{name,text} \| {name,base64}]}` |
-| POST | `/api/plugins/remove/<id>` | 删除插件目录并从 `pages` 移除 |
+| POST | `/api/plugins/remove/<id>` | 删除插件目录（`pages` 里保留 id 时会被跳过） |
 | GET / POST | `/api/wallpaper` | 读 / 上传壁纸（≤8MB 的 jpg/png 原始字节） |
-
-热加载流程：任何写操作在 `config` 层置变更标志；lvgl 线程在主循环 `app_pump()` 里
-`config_take_changes()` 发现 `PAGES/WALLPAPER` 变化 → 关弹窗、重建 deck（`ui_deck_init`
-可重复调用）、重载壁纸（`background_set_path`）。输出线程从不直接碰 lvgl。
 
 ## 网页投屏是可选项
 ## 配置与插件（config/ + plugins/）
@@ -280,7 +315,7 @@ host 配置示例（首次运行不存在时会自动生成）：
 
 1. **主机设置**：端口、访问白名单。
 2. **最底层壁纸**：预览 + 上传 JPG/PNG。
-3. **卡片顺序**：上移/下移/移除/添加已安装插件 → 写 `pages` → 屏幕立即重建 deck。
+3. **卡片顺序**：上移/下移/移除/添加已安装插件 → 写 `pages` → 左侧导航与页面立即重建。
 4. **插件配置**：每个插件的标题/副标题（以及卸载），保存即重绘；**安装插件**：选择或拖入
    插件文件夹（`plugin.json` / `config.json` / `card.png`）→ 写入 `plugins/@owner/name/` →
    热加载，然后在「卡片顺序」里添加即可显示。
@@ -298,8 +333,8 @@ host 配置示例（首次运行不存在时会自动生成）：
 | GET / POST | `/api/wallpaper` | 读 / 上传壁纸（≤8MB 的 jpg/png 原始字节） |
 
 热加载流程：任何写操作在 `config` 层置变更标志；lvgl 线程在主循环 `app_pump()` 里
-`config_take_changes()` 发现 `PAGES/WALLPAPER` 变化 → 关弹窗、重建 deck（`ui_deck_init`
-可重复调用）、重载壁纸（`background_set_path`）。输出线程从不直接碰 lvgl。
+或 `plugin_take_changes()` 变化 → 关弹窗、`ui_stage_teardown()`、卸载旧插件（`destroy` + `dlclose`）、
+重新扫描/加载插件、`ui_stage_init()` 重建导航与页面、重载壁纸。输出线程从不直接碰 lvgl。
 
 ## 网页投屏是可选项
 
@@ -325,13 +360,11 @@ docker compose exec dev ./build/noweb/homectl --selftest
 
 | 参数 | 取值 | 说明 |
 |------|------|------|
-| `deck_scale` | 横屏 `0.62`，竖屏 `0.80` | 拖动时页面缩成多大（静止 1.0 满屏） |
-| `step` | `0.78 * deck 宽` | 相邻页面中心距（小于卡片宽，两侧被中间盖住） |
-| `side_scale` / `side_opa` | `220/256` / `190/255` | 更远页面的缩放/透明度 |
-| `zoom_ms` / `zoom_out_ms` | 140 / `anim_ms`(300) | 缩成卡片 / 松开时放大回满屏（与吸附同时开始） |
+| `UI_NAV_W_RATIO` | `0.20` | 左侧导航栏宽度 / 屏宽 |
+| `UI_NAV_ITEM_H_RATIO` / `UI_NAV_ITEM_GAP_RATIO` | `0.095` / `0.012` | 导航条目高度、间距 / 屏高 |
+| `UI_NAV_ICON_RATIO` | `0.060` | 导航图标/首字徽标大小 / min(w,h) |
+| `UI_NAV_PAD_FACTOR` | `0.66` | 导航栏内边距 = pad × 系数 |
 | `radius` `pad` `gap` | `0.035/0.035/0.02 × min(w,h)` | 圆角/内边距/间距 |
-| `strip_*` | 宽 `0.55*w`，厚 `0.012*h`，触摸带 `0.15*h` | 底部整条 |
-| `swipe_px` / `drag_px` / `anim_ms` | `0.055*w` / `0.9*deck 宽` / 300 | 翻页阈值 / 一页的拖动距离 / 松手吸附时长 |
 | 字体 | 标题 `0.05`，正文 `0.034`，小字 `0.029` × `min(w,h)` | 运行时 TTF |
 
 ```bash
@@ -381,18 +414,27 @@ curl -s localhost:8787/ask -H 'Content-Type: application/json' \
   bridge 没起时气泡给出离线示例回答，不会卡住。
 - 离线单测：`python3 Project/services/bridge/test_bridge.py`（伪造实体表验证规则层）。
 
-## 交互
+## 交互（左侧导航 + 页面舞台）
 
-- 顶部状态栏常驻：左边时间（跟随系统/宿主机时区），右边 wifi 图标 + 电池图标 + 电量百分比。
-  电量和 wifi 目前是占位值，后端将来调 `status_bar_set_battery(pct, charging)` /
-  `status_bar_set_wifi(connected)` 更新；`CFG.bar_h` 控制高度（`h*0.055`）。
-- **静止**：当前页满屏（在状态栏下面），没有邻居、没有底部条。
-- **一拖动**：页面缩成卡片，左右相邻页滑入、缩小、被中间页盖住，底部细条淡入。
-- **堆叠顺序固定**：索引大的页永远压在索引小的页上面（右压左），拖动过程中不会因为
-  手指在中间小幅左右移动而换谁在上面；两侧更远的页会随 deck 收起而快速淡出。
-- 中部左右滑：上一页 / 下一页，实时跟手；松手吸附后放大回满屏。
-- 屏幕最底部 15%：在所有页面间连续切换（左端→右端 = 第一页→最后一页）。
-- 点击：页面图片会弹面板（真实控件的落点）；以后加开关/滑块时，按在控件上不会被拖走。
+```
+┌ 状态栏 17:24                                   wifi  🔋78% ┐
+├─────────────┬───────────────────────────────────────────┤
+│ 导航栏       │ 页面标题                      副标题        │
+│ [AI 助手]   │ ┌ 天气 ──────┐ ┌ 时钟 ─────┐ ┌ 宠物 ──┐  │
+│  3D 打印机   │ │            │ │           │ │        │  │
+│  智能家居    │ └────────────┘ └───────────┘ └────────┘  │
+│  软路由      │ ┌ 底部功能条 ──────────────────────────┐  │
+│             │ └──────────────────────────────────────┘  │
+└─────────────┴───────────────────────────────────────────┘
+```
+
+- 顶部状态栏常驻：时间（跟随系统时区）、wifi、电量（演示值，后端调用 `status_bar_set_*` 更新）。
+- 左侧**导航栏**（毛玻璃）：每张卡片 = 一个插件，一列显示，点击切换页面；图标优先用插件 `icon.png`，
+  没有则显示标题首字徽标；选中项用插件自己的 accent 色高亮。
+- 右侧**舞台**（毛玻璃卡片）：显示选中页面的标题/副标题 + 页面内容；旧版的滑动堆叠卡片、底部整条
+  滚动条、齿轮设置按钮都已删除。
+- 参数全部来自 `ui_params.h`（导航栏宽度 `UI_NAV_W_RATIO`、条目高度 `UI_NAV_ITEM_H_RATIO`、
+  图标 `UI_NAV_ICON_RATIO` 等）。
 
 ## 页面内容
 

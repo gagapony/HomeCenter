@@ -1,5 +1,7 @@
 #include "config/json.h"
 
+#include "config/fsutil.h"
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -246,4 +248,70 @@ void json_escape(const char *in, char *out, size_t cap)
         }
     }
     out[o] = '\0';
+}
+
+/* ----------------------------------------------------------- serializer --- */
+
+static void dump_value(sbuf_t *b, const json_value_t *v, int depth)
+{
+    char pad[64];
+    int pn = depth * 2;
+    if (pn > 40) pn = 40;
+    memset(pad, ' ', (size_t)pn);
+    pad[pn] = '\0';
+
+    switch (v->type) {
+    case JSON_NULL: sb_add(b, "null"); break;
+    case JSON_BOOL: sb_add(b, v->num ? "true" : "false"); break;
+    case JSON_NUM: sb_addf(b, "%g", v->num); break;
+    case JSON_STR: sb_add_json_str(b, v->str ? v->str : ""); break;
+    case JSON_ARR:
+        if (v->n == 0) {
+            sb_add(b, "[]");
+            break;
+        }
+        sb_add(b, "[\n");
+        for (int i = 0; i < v->n; i++) {
+            char p2[64];
+            memset(p2, ' ', (size_t)(pn + 2 < 60 ? pn + 2 : 60));
+            p2[pn + 2 < 60 ? pn + 2 : 60] = '\0';
+            sb_add(b, p2);
+            dump_value(b, v->items[i], depth + 1);
+            if (i + 1 < v->n) sb_add(b, ",");
+            sb_add(b, "\n");
+        }
+        sb_add(b, pad);
+        sb_add(b, "]");
+        break;
+    case JSON_OBJ:
+        if (v->n == 0) {
+            sb_add(b, "{}");
+            break;
+        }
+        sb_add(b, "{\n");
+        for (int i = 0; i < v->n; i++) {
+            char p2[64];
+            int n2 = pn + 2 < 60 ? pn + 2 : 60;
+            memset(p2, ' ', (size_t)n2);
+            p2[n2] = '\0';
+            sb_add(b, p2);
+            sb_add_json_str(b, v->keys[i]);
+            sb_add(b, ": ");
+            dump_value(b, v->items[i], depth + 1);
+            if (i + 1 < v->n) sb_add(b, ",");
+            sb_add(b, "\n");
+        }
+        sb_add(b, pad);
+        sb_add(b, "}");
+        break;
+    }
+}
+
+char *json_serialize(const json_value_t *v)
+{
+    if (!v) return NULL;
+    sbuf_t b = {0};
+    dump_value(&b, v, 0);
+    sb_add(&b, "\n");
+    return b.buf;
 }

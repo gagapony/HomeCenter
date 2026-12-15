@@ -4,7 +4,7 @@
     "port": 10800,
     "allow": []
   },
-  "wallpaper": "assets/wallpaper.jpg",
+  "wallpaper": "assets/wallpaper-upload.png",
   "pages": [
     "@gagapony/ai-assistant",
     "@gagapony/3d-printer",

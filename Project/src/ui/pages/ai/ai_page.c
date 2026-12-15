@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+
 #include "ai/ai_client.h"
 #include "ai/ai_state.h"
 #include "ui/core/ui.h"
@@ -15,6 +16,7 @@
 #include "ui/pages/ai/ai_weather.h"
 
 static lv_obj_t *lbl_status, *lbl_bubble, *dot;
+static lv_timer_t *flow_timer;
 
 static const char *const SAMPLES[] = {
     "小禾小禾，还有多久打印完",
@@ -109,7 +111,7 @@ static void flow_tick(lv_timer_t *t)
     }
 }
 
-static void build(lv_obj_t *parent)
+void ai_page_build(lv_obj_t *parent)
 {
     const int gap = CFG.gap;
     const int pad = CFG.pad_sm;
@@ -165,12 +167,16 @@ static void build(lv_obj_t *parent)
     lv_label_set_long_mode(lbl_status, LV_LABEL_LONG_MODE_DOTS);
 
     ai_set_listener(on_state);
-    lv_timer_create(flow_tick, 100, NULL);
+    flow_timer = lv_timer_create(flow_tick, 100, NULL);
 }
 
-const ui_page_t page_ai = {
-    .title = "AI 助手",
-    .subtitle = "小禾小禾",
-    .image = NULL,
-    .build = build,
-};
+void ai_page_destroy(void)
+{
+    if (flow_timer) lv_timer_delete(flow_timer);
+    flow_timer = NULL;
+    ai_weather_deinit();
+    ai_pet_deinit();
+    ai_set_listener(NULL);
+    lbl_status = lbl_bubble = dot = NULL;
+    memset(&F, 0, sizeof(F));
+}

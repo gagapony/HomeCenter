@@ -1,6 +1,5 @@
 #include "app/selftest.h"
 
-#include <math.h>
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
@@ -8,49 +7,40 @@
 #include "app/app.h"
 #include "hal/input.h"
 #include "hal/screen.h"
-#include "ui/core/deck.h"
+#include "ui/core/stage.h"
 
 typedef struct {
     int delay; /* ms after the previous step */
     int op;
-    int x, y;  /* permille of the screen */
+    int a, b; /* nav item index (-1 = last) or permille coordinates */
     int expect;
 } step_t;
 
-enum { OP_CHECK, OP_ZOOM, OP_PRESS, OP_MOVE, OP_RELEASE, OP_DRAWN, OP_END };
+enum { OP_CHECK, OP_NAV_DOWN, OP_NAV_UP, OP_TAP_DOWN, OP_TAP_UP, OP_DRAWN, OP_END };
 
 static const step_t steps[] = {
     {150, OP_DRAWN, 0, 0, 0},
-    {0, OP_CHECK, 0, 0, 0}, /* starts on the first page, fullscreen */
-    {0, OP_ZOOM, 0, 0, 0},
+    {0, OP_CHECK, 0, 0, 0}, /* starts on the first page */
 
-    /* swipe left -> next page, card deck only while the finger is down */
-    {0, OP_PRESS, 800, 500, 0},
-    {30, OP_MOVE, 480, 500, 0},
-    {30, OP_MOVE, 300, 500, 0},
-    {250, OP_ZOOM, 0, 0, 1000},
-    {0, OP_RELEASE, 300, 500, 0},
-    {500, OP_CHECK, 0, 0, 1}, /* snapped to page 2 */
-    {300, OP_ZOOM, 0, 0, 0},  /* and grown back to fullscreen */
+    /* sidebar tap -> second page (also exercises real input routing) */
+    {0, OP_NAV_DOWN, 1, 0, 0},
+    {40, OP_NAV_UP, 1, 0, 0},
+    {250, OP_CHECK, 0, 0, 1},
 
-    /* swipe right -> back */
-    {0, OP_PRESS, 200, 500, 0},
-    {30, OP_MOVE, 520, 500, 0},
-    {30, OP_MOVE, 800, 500, 0},
-    {30, OP_RELEASE, 800, 500, 0},
-    {500, OP_CHECK, 0, 0, 0},
+    /* back to the first page */
+    {0, OP_NAV_DOWN, 0, 0, 0},
+    {40, OP_NAV_UP, 0, 0, 0},
+    {250, OP_CHECK, 0, 0, 0},
 
-    /* bottom band: scrub left to right -> last page (expect -1 = last) */
-    {0, OP_PRESS, 25, 960, 0},
-    {30, OP_MOVE, 500, 960, 0},
-    {30, OP_MOVE, 990, 960, 0},
-    {30, OP_RELEASE, 990, 960, 0},
-    {600, OP_CHECK, 0, 0, -1},
+    /* last sidebar entry (expect -1 = last page) */
+    {0, OP_NAV_DOWN, -1, 0, 0},
+    {40, OP_NAV_UP, -1, 0, 0},
+    {250, OP_CHECK, 0, 0, -1},
 
-    /* a plain tap must not change page */
-    {0, OP_PRESS, 500, 500, 0},
-    {40, OP_RELEASE, 500, 500, 0},
-    {400, OP_CHECK, 0, 0, -1},
+    /* tapping the page area must not change the selection */
+    {0, OP_TAP_DOWN, 700, 700, 0},
+    {40, OP_TAP_UP, 700, 700, 0},
+    {250, OP_CHECK, 0, 0, -1},
     {0, OP_END, 0, 0, 0},
 };
 
@@ -59,6 +49,12 @@ static uint32_t now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+static void nav_point(int idx, int *x, int *y)
+{
+    if (idx < 0) idx = ui_stage_count() - 1;
+    ui_stage_item_center(idx, x, y);
 }
 
 int selftest_run(void)
@@ -82,29 +78,23 @@ int selftest_run(void)
         }
         const step_t *s = &steps[idx++];
         since = t;
-        int x = s->x * w / 1000, y = s->y * h / 1000;
+        int x = s->a * w / 1000, y = s->b * h / 1000;
 
         switch (s->op) {
-        case OP_PRESS:
-        case OP_MOVE:
-            input_push(x, y, true);
+        case OP_NAV_DOWN:
+        case OP_NAV_UP:
+            nav_point(s->a, &x, &y);
+            input_push(x, y, s->op == OP_NAV_DOWN);
             break;
-        case OP_RELEASE:
-            input_push(x, y, false);
+        case OP_TAP_DOWN:
+        case OP_TAP_UP:
+            input_push(x, y, s->op == OP_TAP_DOWN);
             break;
         case OP_CHECK: {
-            int f = ui_deck_focus();
-            int want = s->expect < 0 ? ui_deck_count() - 1 : s->expect;
+            int f = ui_stage_current();
+            int want = s->expect < 0 ? ui_stage_count() - 1 : s->expect;
             if (f != want) {
-                printf("FAIL focus=%d want %d\n", f, want);
-                fails++;
-            }
-            break;
-        }
-        case OP_ZOOM: {
-            int z = (int)(ui_deck_zoom() * 1000.0f + 0.5f);
-            if (z > s->expect + 60 || z < s->expect - 60) {
-                printf("FAIL zoom=%d want %d\n", z, s->expect);
+                printf("FAIL page=%d want %d\n", f, want);
                 fails++;
             }
             break;
@@ -127,6 +117,6 @@ int selftest_run(void)
     }
 
     if (fails) printf("SELFTEST FAIL (%d)\n", fails);
-    else printf("SELFTEST PASS %dx%d, %d pages\n", w, h, ui_deck_count());
+    else printf("SELFTEST PASS %dx%d, %d pages\n", w, h, ui_stage_count());
     return fails ? 1 : 0;
 }

@@ -10,8 +10,10 @@
 typedef struct ui_page {
     const char *title;
     const char *subtitle;
-    const char *image;
-    void (*build)(lv_obj_t *parent);
+    const char *image; /* path of a picture card, when build is NULL */
+    const char *icon;  /* optional path of a sidebar icon picture */
+    bool (*build)(lv_obj_t *parent, void *ctx);
+    void *ctx; /* opaque, passed back to build (e.g. the plugin handle) */
 } ui_page_t;
 
 #endif

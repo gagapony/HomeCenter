@@ -19,14 +19,10 @@ typedef struct {
     int gap, gap_sm, gap_xs;
     int radius, radius_sm, radius_xs;
 
-    /* deck */
-    int deck_scale; /* 1/256 */
-    int step;
-    int side_scale; /* 1/256 */
-    lv_opa_t side_opa;
-    int zoom_ms, anim_ms, zoom_out_ms;
-    int strip_w, strip_h, strip_x, strip_y, strip_touch_h;
-    int swipe_px, drag_px;
+    /* navigation sidebar + page stage (area right of the sidebar) */
+    int nav_x, nav_y, nav_w, nav_h;
+    int nav_item_h, nav_item_gap, nav_icon, nav_pad;
+    int page_x, page_y, page_w, page_h;
 
     /* widgets */
     int btn_h, slider_h, bar_thickness, dot;

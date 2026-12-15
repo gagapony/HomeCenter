@@ -2,3 +2,5 @@ build/
 __pycache__/
 *.pyc
 *.log
+plugins/**/page-*.so
+plugins/**/page.so

@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "config/config.h"
+#include "plugin/plugin_host.h"
 #include "hal/fs.h"
 #include "output/web/http.h"
 
@@ -154,7 +155,7 @@ bool api_handle(int fd, const char *method, const char *path, const char *req, i
     }
     if (!strcmp(path, "/api/plugins")) {
         if (get) {
-            char *json = config_plugins_json();
+            char *json = plugin_list_json();
             send_json(fd, 200, json ? json : "[]");
             free(json);
         } else {
@@ -162,16 +163,16 @@ bool api_handle(int fd, const char *method, const char *path, const char *req, i
         }
         return true;
     }
-    if (!strncmp(path, "/api/plugins/config/", 20)) {
+    if (!strncmp(path, "/api/plugins/save/", 18)) {
         if (!post) {
             send_err(fd, 400, "method");
             return true;
         }
         char id[CONFIG_ID_MAX];
-        url_decode(path + 20, id, sizeof(id));
+        url_decode(path + 18, id, sizeof(id));
         size_t len = 0;
         uint8_t *buf = read_body(fd, req, max, &len);
-        bool ok = buf && config_plugin_set_config(id, (const char *)buf);
+        bool ok = buf && plugin_save(id, (const char *)buf);
         free(buf);
         if (ok) send_ok(fd);
         else send_err(fd, 400, "save failed");
@@ -184,7 +185,7 @@ bool api_handle(int fd, const char *method, const char *path, const char *req, i
         }
         size_t len = 0;
         uint8_t *buf = read_body(fd, req, max, &len);
-        bool ok = buf && config_plugin_install((const char *)buf);
+        bool ok = buf && plugin_install((const char *)buf);
         free(buf);
         if (ok) send_ok(fd);
         else send_err(fd, 400, "install failed");
@@ -197,7 +198,7 @@ bool api_handle(int fd, const char *method, const char *path, const char *req, i
         }
         char id[CONFIG_ID_MAX];
         url_decode(path + 20, id, sizeof(id));
-        if (config_plugin_remove(id)) send_ok(fd);
+        if (plugin_remove(id)) send_ok(fd);
         else send_err(fd, 400, "remove failed");
         return true;
     }

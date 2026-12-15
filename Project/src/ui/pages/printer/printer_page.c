@@ -16,6 +16,8 @@
  * Cards have no on-device settings anymore: configuration is in the web admin. */
 #include "ui/pages/printer/printer_page.h"
 
+#include <string.h>
+
 #include "ui/core/glass.h"
 #include "ui/core/ui.h"
 #include "ui/pages/printer/printer_internal.h"
@@ -59,10 +61,11 @@ static lv_obj_t *temp_tile(lv_obj_t *parent, const char *caption, const char *va
     lv_obj_set_flex_grow(t, 1);
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(t, lv_font_get_line_height(CFG.font_small));
     return tile;
 }
 
-static void build(lv_obj_t *parent)
+void printer_page_build(lv_obj_t *parent)
 {
     const int pad = CFG.pad_sm;
     const int gap = CFG.gap;
@@ -155,8 +158,8 @@ static void build(lv_obj_t *parent)
     /* temperatures */
     lv_obj_t *temps = ui_row(ws, gap);
     lv_obj_set_height(temps, CFG.pr_temp_row_h);
-    temp_tile(temps, "喷头", "210°C", "目标 210");
-    temp_tile(temps, "热床", "60°C", "目标 60");
+    temp_tile(temps, "喷头", "210°C", "/ 210");
+    temp_tile(temps, "热床", "60°C", "/ 60");
     temp_tile(temps, "腔体", "35°C", "");
 
     /* page shortcuts */
@@ -168,9 +171,8 @@ static void build(lv_obj_t *parent)
     ui_icon_button(acts, LV_SYMBOL_DRIVE, "耗材", on_todo, NULL);
 }
 
-const ui_page_t page_printer = {
-    .title = "3D 打印机",
-    .subtitle = "X1 Carbon / 局域网",
-    .image = NULL,
-    .build = build,
-};
+void printer_page_destroy(void)
+{
+    memset(&PR, 0, sizeof(PR));
+    PR.speed = 1;
+}

@@ -26,4 +26,7 @@ const char *json_str(const json_value_t *v, const char *def);
 /* esc() writes the escaped content of a JSON string (no surrounding quotes). */
 void json_escape(const char *in, char *out, size_t cap);
 
+/* Pretty-prints a DOM back to JSON text (malloc'd, caller frees). */
+char *json_serialize(const json_value_t *v);
+
 #endif
