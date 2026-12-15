@@ -2,21 +2,63 @@
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <unistd.h>
 
 #include "config/fsutil.h"
 #include "config/json.h"
 
 #define HOST_FILE "config.json"
+#define AI_FILE "ai.json"
+#define PROMPTS_DIR "prompts"
+#define PROMPT_MAX 8
+#define PROMPT_NAME_MAX 64
+
+static const char DEFAULT_AI_JSON[] =
+    "{\n"
+    "  \"wake_word\": \"小禾小禾\",\n"
+    "  \"bridge\": \"\",\n"
+    "  \"location\": \"杭州\",\n"
+    "  \"mock\": true,\n"
+    "  \"llm\": {\n"
+    "    \"base_url\": \"https://api.deepseek.com/chat/completions\",\n"
+    "    \"model\": \"deepseek-chat\",\n"
+    "    \"api_key\": \"\"\n"
+    "  },\n"
+    "  \"asr\": {\n"
+    "    \"url\": \"\",\n"
+    "    \"model\": \"FunAudioLLM/SenseVoiceSmall\",\n"
+    "    \"api_key\": \"\"\n"
+    "  },\n"
+    "  \"ha\": {\n"
+    "    \"url\": \"\",\n"
+    "    \"token\": \"\",\n"
+    "    \"domains\": \"light,switch,fan,cover,climate,humidifier,media_player,lock,sensor,binary_sensor\"\n"
+    "  }\n"
+    "}\n";
+
+static const char DEFAULT_AGENT_MD[] =
+    "# 小禾\n\n"
+    "你是家里的语音助手「小禾」，回答简短自然，控制在 30 字以内。\n"
+    "需要控制设备或查询状态时必须调用工具，不要编造设备状态。\n";
+
+static const char DEFAULT_USER_MD[] =
+    "# 关于我\n\n"
+    "- 称呼：主人\n"
+    "- 偏好：回答简短，直接给结论。\n";
 
 static struct {
     pthread_mutex_t mu;
     char config_dir[CONFIG_PATH_MAX];
     char plugins_dir[CONFIG_PATH_MAX];
     config_host_t host;
+    config_ai_t ai;
     volatile int changes;
 } C = {.mu = PTHREAD_MUTEX_INITIALIZER, .config_dir = "config", .plugins_dir = "plugins"};
 
@@ -111,6 +153,183 @@ static void host_save_locked(void)
     free(json);
 }
 
+/* --------------------------------------------------------- ai config --- */
+
+static void ai_file_path_locked(char *out, size_t cap)
+{
+    snprintf(out, cap, "%s/%s", C.config_dir, AI_FILE);
+}
+
+static void prompts_dir_locked(char *out, size_t cap)
+{
+    snprintf(out, cap, "%s/%s", C.config_dir, PROMPTS_DIR);
+}
+
+static bool seed_file(const char *path, const char *text)
+{
+    if (access(path, R_OK) == 0) return true;
+    return write_file_atomic(path, text, strlen(text));
+}
+
+static void ai_from_json(const json_value_t *root, config_ai_t *a)
+{
+    memset(a, 0, sizeof(*a));
+    snprintf(a->wake_word, sizeof(a->wake_word), "%s", "小禾小禾");
+    snprintf(a->location, sizeof(a->location), "%s", "杭州");
+    if (!root || json_type(root) != JSON_OBJ) return;
+    const char *w = json_get_str(root, "wake_word", NULL);
+    const char *b = json_get_str(root, "bridge", NULL);
+    const char *l = json_get_str(root, "location", NULL);
+    if (w) snprintf(a->wake_word, sizeof(a->wake_word), "%s", w);
+    if (b) snprintf(a->bridge, sizeof(a->bridge), "%s", b);
+    if (l) snprintf(a->location, sizeof(a->location), "%s", l);
+}
+
+static void ai_seed_and_load_locked(void)
+{
+    char path[CONFIG_PATH_MAX * 2], pdir[CONFIG_PATH_MAX * 2];
+    mkdir_p(C.config_dir);
+    prompts_dir_locked(pdir, sizeof(pdir));
+    mkdir_p(pdir);
+
+    char f[CONFIG_PATH_MAX * 3];
+    snprintf(f, sizeof(f), "%s/%s", pdir, "Agent.md");
+    seed_file(f, DEFAULT_AGENT_MD);
+    snprintf(f, sizeof(f), "%s/%s", pdir, "User.md");
+    seed_file(f, DEFAULT_USER_MD);
+
+    ai_file_path_locked(path, sizeof(path));
+    char *text = read_file(path, NULL);
+    if (!text) {
+        write_file_atomic(path, DEFAULT_AI_JSON, strlen(DEFAULT_AI_JSON));
+        text = read_file(path, NULL);
+    }
+    json_value_t *root = text ? json_parse(text) : NULL;
+    ai_from_json(root, &C.ai);
+    json_free(root);
+    free(text);
+}
+
+static int prompt_name_cmp(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static bool prompt_name_ok(const char *n)
+{
+    size_t len = n ? strlen(n) : 0;
+    return valid_file_name(n) && len > 3 && !strcasecmp(n + len - 3, ".md");
+}
+
+void config_ai(config_ai_t *out)
+{
+    pthread_mutex_lock(&C.mu);
+    *out = C.ai;
+    pthread_mutex_unlock(&C.mu);
+}
+
+char *config_ai_admin_json(void)
+{
+    pthread_mutex_lock(&C.mu);
+    char path[CONFIG_PATH_MAX * 2], pdir[CONFIG_PATH_MAX * 2];
+    ai_file_path_locked(path, sizeof(path));
+    prompts_dir_locked(pdir, sizeof(pdir));
+    char *text = read_file(path, NULL);
+    if (!text) text = strdup(DEFAULT_AI_JSON);
+    json_value_t *root = json_parse(text);
+    free(text);
+    if (!root || json_type(root) != JSON_OBJ) {
+        json_free(root);
+        root = json_parse(DEFAULT_AI_JSON);
+    }
+    char *cfg_text = json_serialize(root);
+    json_free(root);
+
+    char names[PROMPT_MAX][PROMPT_NAME_MAX];
+    int nn = 0;
+    DIR *d = opendir(pdir);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) && nn < PROMPT_MAX) {
+            if (!prompt_name_ok(e->d_name)) continue;
+            snprintf(names[nn], PROMPT_NAME_MAX, "%s", e->d_name);
+            nn++;
+        }
+        closedir(d);
+    }
+    qsort(names, (size_t)nn, PROMPT_NAME_MAX, prompt_name_cmp);
+
+    sbuf_t b = {0};
+    sb_add(&b, "{\n  \"config\": ");
+    sb_add(&b, cfg_text ? cfg_text : "{}");
+    sb_add(&b, ",\n  \"prompts\": {");
+    for (int i = 0; i < nn; i++) {
+        char fp[CONFIG_PATH_MAX * 3];
+        snprintf(fp, sizeof(fp), "%s/%s", pdir, names[i]);
+        char *body = read_file(fp, NULL);
+        if (i) sb_add(&b, ",");
+        sb_add(&b, "\n    ");
+        sb_add_json_str(&b, names[i]);
+        sb_add(&b, ": ");
+        sb_add_json_str(&b, body ? body : "");
+        free(body);
+    }
+    if (nn) sb_add(&b, "\n  ");
+    sb_add(&b, "}\n}\n");
+    free(cfg_text);
+    pthread_mutex_unlock(&C.mu);
+    return b.buf;
+}
+
+bool config_ai_admin_save(const char *body)
+{
+    json_value_t *root = json_parse(body);
+    if (!root || json_type(root) != JSON_OBJ) {
+        json_free(root);
+        return false;
+    }
+    const json_value_t *cfg = json_get(root, "config");
+    if (!cfg || json_type(cfg) != JSON_OBJ) {
+        json_free(root);
+        return false;
+    }
+    char *cfg_text = json_serialize(cfg);
+    if (!cfg_text) {
+        json_free(root);
+        return false;
+    }
+    pthread_mutex_lock(&C.mu);
+    char path[CONFIG_PATH_MAX * 2], pdir[CONFIG_PATH_MAX * 2];
+    ai_file_path_locked(path, sizeof(path));
+    prompts_dir_locked(pdir, sizeof(pdir));
+    mkdir_p(C.config_dir);
+    mkdir_p(pdir);
+    bool ok = write_file_atomic(path, cfg_text, strlen(cfg_text));
+    if (ok) {
+        ai_from_json(cfg, &C.ai);
+        C.changes |= CONFIG_CHANGE_AI;
+    }
+    const json_value_t *prompts = json_get(root, "prompts");
+    if (ok && prompts && json_type(prompts) == JSON_OBJ) {
+        for (int i = 0; i < json_len(prompts) && ok; i++) {
+            const char *name = json_key_at(prompts, i);
+            const json_value_t *val = json_val_at(prompts, i);
+            if (!prompt_name_ok(name) || json_type(val) != JSON_STR) {
+                ok = false;
+                break;
+            }
+            char fp[CONFIG_PATH_MAX * 3];
+            snprintf(fp, sizeof(fp), "%s/%s", pdir, name);
+            const char *txt = json_str(val, "");
+            ok = write_file_atomic(fp, txt, strlen(txt));
+        }
+    }
+    pthread_mutex_unlock(&C.mu);
+    free(cfg_text);
+    json_free(root);
+    return ok;
+}
+
 void config_init(const char *config_dir, const char *plugins_dir)
 {
     pthread_mutex_lock(&C.mu);
@@ -130,9 +349,10 @@ void config_init(const char *config_dir, const char *plugins_dir)
         host_defaults(&C.host);
         host_save_locked(); /* seed config/config.json on first run */
     }
+    ai_seed_and_load_locked();
     pthread_mutex_unlock(&C.mu);
-    printf("[config] dir=%s plugins=%s pages=%d port=%d\n", C.config_dir, C.plugins_dir,
-           C.host.pages_n, C.host.port);
+    printf("[config] dir=%s plugins=%s pages=%d port=%d wake=%s location=%s\n", C.config_dir,
+           C.plugins_dir, C.host.pages_n, C.host.port, C.ai.wake_word, C.ai.location);
 }
 
 const char *config_config_dir(void) { return C.config_dir; }

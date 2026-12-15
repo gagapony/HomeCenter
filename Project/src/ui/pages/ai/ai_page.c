@@ -1,51 +1,23 @@
 /* AI assistant page: weather + clock on the left, pet on the right, wake-word
- * voice bar at the bottom. The page only draws ai_state; the demo driver below
- * simulates wake word -> VAD end -> bridge /ask -> reply -> TTS end so the
- * whole flow can be exercised without audio hardware. */
+ * voice bar at the bottom. The page only draws ai_state; the voice pipeline
+ * lives in src/ai/ai_voice.c (wake word -> record/VAD -> bridge /listen). */
 #include "ui/pages/ai/ai_page.h"
 
-#include <stdio.h>
 #include <string.h>
 
-
-#include "ai/ai_client.h"
 #include "ai/ai_state.h"
+#include "ai/ai_voice.h"
 #include "ui/core/ui.h"
 #include "ui/core/ui_params.h"
 #include "ui/pages/ai/ai_pet.h"
 #include "ui/pages/ai/ai_weather.h"
 
 static lv_obj_t *lbl_status, *lbl_bubble, *dot;
-static lv_timer_t *flow_timer;
-
-static const char *const SAMPLES[] = {
-    "小禾小禾，还有多久打印完",
-    "小禾小禾，帮我关掉客厅的灯",
-    "小禾小禾，关掉打印机的灯",
-};
-static int sample_idx;
-
-enum { PH_LISTEN = 1, PH_WAIT, PH_SPEAK };
-static struct {
-    int phase;
-    int ticks;
-    int speak_ticks;
-    const char *q;
-} F;
-
-static void start_flow(void)
-{
-    if (ai_get_state() != AI_IDLE) return;
-    F.q = SAMPLES[sample_idx++ % 3];
-    F.phase = PH_LISTEN;
-    F.ticks = 0;
-    ai_wake();
-}
 
 static void on_pet_tap(lv_event_t *e)
 {
     (void)e;
-    start_flow(); /* dev: tap the pet instead of saying the wake word */
+    ai_voice_trigger(); /* tap = software wake word */
 }
 
 static void on_state(const ai_snapshot_t *s)
@@ -78,40 +50,7 @@ static void on_state(const ai_snapshot_t *s)
     }
 }
 
-static void on_bridge(bool ok, const char *reply)
-{
-    if (F.phase != PH_WAIT) return;
-    F.phase = PH_SPEAK;
-    F.ticks = 0;
-    const char *text = (ok && reply && *reply)
-                           ? reply
-                           : "（桥接未连接）示例：已完成 42%，还需 3 小时 12 分钟。";
-    ai_reply(text);
-    F.speak_ticks = UI_AI_SPEAK_BASE_TICKS + (int)strlen(text) / UI_AI_SPEAK_PER_CHAR;
-    if (F.speak_ticks > UI_AI_SPEAK_MAX_TICKS) F.speak_ticks = UI_AI_SPEAK_MAX_TICKS;
-}
-
-static void flow_tick(lv_timer_t *t)
-{
-    (void)t;
-    ai_client_poll();
-    F.ticks++;
-    if (F.phase == PH_LISTEN && F.ticks >= UI_AI_LISTEN_TICKS) { /* simulated VAD: 1.2s of speech */
-        ai_set_transcript(F.q);
-        ai_listen_end();
-        F.phase = PH_WAIT;
-        F.ticks = 0;
-        ai_client_ask(F.q, on_bridge);
-    } else if (F.phase == PH_WAIT && F.ticks >= UI_AI_WAIT_TICKS) { /* safety net if the http call hangs */
-        on_bridge(false, "");
-    } else if (F.phase == PH_SPEAK && F.ticks >= F.speak_ticks) {
-        ai_speak_end();
-        F.phase = 0;
-        F.ticks = 0;
-    }
-}
-
-void ai_page_build(lv_obj_t *parent)
+void ai_page_build(lv_obj_t *parent, const char *pet_image)
 {
     const int gap = CFG.gap;
     const int pad = CFG.pad_sm;
@@ -146,7 +85,7 @@ void ai_page_build(lv_obj_t *parent)
     lv_obj_set_flex_flow(pet_slot, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(pet_slot, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
-    ai_pet_build(pet_slot, on_pet_tap, NULL);
+    ai_pet_build(pet_slot, on_pet_tap, NULL, pet_image);
 
     lbl_bubble = ui_label(right, "点我试试", CFG.font_small, CFG.text);
     lv_obj_set_width(lbl_bubble, lv_pct(100));
@@ -167,16 +106,12 @@ void ai_page_build(lv_obj_t *parent)
     lv_label_set_long_mode(lbl_status, LV_LABEL_LONG_MODE_DOTS);
 
     ai_set_listener(on_state);
-    flow_timer = lv_timer_create(flow_tick, 100, NULL);
 }
 
 void ai_page_destroy(void)
 {
-    if (flow_timer) lv_timer_delete(flow_timer);
-    flow_timer = NULL;
     ai_weather_deinit();
     ai_pet_deinit();
     ai_set_listener(NULL);
     lbl_status = lbl_bubble = dot = NULL;
-    memset(&F, 0, sizeof(F));
 }

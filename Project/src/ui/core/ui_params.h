@@ -171,12 +171,17 @@
 #define UI_AI_PET_MOUTH_STEP_PX 4  /* speaking: mouth height per step */
 #define UI_AI_PET_BLINK_TICKS 24   /* blink period in animation ticks */
 #define UI_AI_PET_TICK_MS 160      /* pet animation tick */
+#define UI_AI_PET_IMG_LIFT_PX 6    /* pet image: lift while listening (px) */
+#define UI_AI_PET_IMG_DROOP_PX 3   /* pet image: droop while thinking (px) */
+#define UI_AI_PET_IMG_BOUNCE_PX 5  /* pet image: speaking bounce amplitude (px) */
 /* Demo driver timings (simulated VAD etc.) */
 #define UI_AI_LISTEN_TICKS 12   /* 100ms ticks while "listening" */
 #define UI_AI_WAIT_TICKS 60     /* timeout waiting for the bridge */
 #define UI_AI_SPEAK_BASE_TICKS 20 /* minimum speaking time */
 #define UI_AI_SPEAK_PER_CHAR 2  /* extra ticks per reply character */
 #define UI_AI_SPEAK_MAX_TICKS 80
+#define UI_AI_WEATHER_REFRESH_SEC 30  /* weather refresh period (bridge caches) */
+#define UI_AI_WEATHER_RETRY_SEC 15    /* weather retry after a failed request */
 
 /* ---------------------------------------------------------------- palette --- */
 

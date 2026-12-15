@@ -85,8 +85,9 @@ static uint8_t *decode_jpeg_file(const char *path, int *w, int *h)
 }
 
 /* NOTE: the lodepng bundled with lvgl reads files through lv_fs (needs an
- * "A:" prefix) and returns a draw_buf, so load the bytes with stdio, decode
- * from memory and keep the draw_buf alive until the next reload. */
+ * "A:" prefix) and returns a draw_buf in lodePNG's RGBA order; lvgl expects
+ * BGRA for LV_COLOR_FORMAT_ARGB8888, so decode as RGBA then swap R/B in place.
+ * Keep the draw_buf alive until the next reload. */
 static bool decode_png_file(const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -114,7 +115,7 @@ static bool decode_png_file(const char *path)
     }
     unsigned ww = 0, hh = 0;
     lv_draw_buf_t *db = NULL;
-    unsigned err = lodepng_decode_memory((unsigned char **)&db, &ww, &hh, data, got, LCT_RGB, 8);
+    unsigned err = lodepng_decode32((unsigned char **)&db, &ww, &hh, data, got);
     free(data);
     if (err != 0 || !db) {
         printf("[bg] png decode error %u: %s\n", err, err ? lodepng_error_text(err) : "");
@@ -125,9 +126,19 @@ static bool decode_png_file(const char *path)
         lv_draw_buf_destroy(db);
         return false;
     }
+    /* lodePNG RGBA -> lvgl ARGB8888 (BGRA byte order) */
+    for (uint32_t y = 0; y < hh; y++) {
+        uint8_t *px = db->data + (size_t)y * db->header.stride;
+        for (uint32_t x = 0; x < ww; x++, px += 4) {
+            uint8_t r = px[0];
+            px[0] = px[2];
+            px[2] = r;
+        }
+    }
     wallpaper_buf = db;
     memset(&wallpaper_dsc, 0, sizeof(wallpaper_dsc));
     wallpaper_dsc.header = db->header;
+    wallpaper_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
     /* we present it as a plain image dsc (we free the draw_buf ourselves) */
     wallpaper_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     wallpaper_dsc.header.flags &= (uint32_t)~LV_IMAGE_FLAGS_ALLOCATED;

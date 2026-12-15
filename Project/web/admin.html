@@ -45,11 +45,14 @@
   h2 { font-size:14.5px; margin:0 0 6px; font-weight:600; }
   p.hint { color:var(--dim); font-size:12.5px; margin:0 0 12px; }
   label { display:block; color:var(--dim); font-size:12.5px; margin:10px 0 4px; }
-  input[type=text], input[type=number], textarea, select {
+  input[type=text], input[type=password], input[type=number], textarea, select {
     width:100%; background:#0e141c; color:var(--text); border:1px solid var(--line);
     border-radius:9px; padding:8px 10px; font:inherit; outline:none; }
   input:focus, textarea:focus, select:focus { border-color:var(--accent); }
   textarea { min-height:84px; resize:vertical; font-family:ui-monospace,monospace; font-size:12.5px; }
+  input[type=checkbox] { width:16px; height:16px; accent-color:var(--accent); }
+  label.inline { display:flex; align-items:center; gap:8px; color:var(--text); margin-top:12px;
+                 font-size:13px; }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:14px; }
   .row > .grow { flex:1 1 200px; }
   button.act { background:var(--accent); color:#fff; border:0; border-radius:9px;
@@ -61,6 +64,15 @@
                   border-radius:9px; padding:8px 14px; font:inherit; cursor:pointer; }
   button:disabled { opacity:.45; cursor:default; }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 16px; }
+  /* auto-generated JSON forms */
+  .formgrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:0 16px; }
+  .jrow { min-width:0; }
+  .jrow.span2 { grid-column:1 / -1; }
+  .jgroup { border:1px solid var(--line); border-radius:11px; padding:2px 12px 12px;
+            margin-top:12px; background:#121922; }
+  .jgroup > .jtitle { color:var(--dim); font-size:11.5px; letter-spacing:.03em;
+                      padding:8px 0 0; }
+  .formgrid .jgroup .formgrid { gap:0 14px; }
   img#wp { width:100%; border-radius:10px; display:block; background:#000; margin-bottom:6px; }
   .list { list-style:none; margin:0; padding:0; }
   .list li { display:flex; align-items:center; gap:10px; padding:9px 11px;
@@ -98,6 +110,8 @@
     <button data-nav="host"><span class="dot">⚙</span><span class="nm">主机设置</span></button>
     <button data-nav="wallpaper"><span class="dot">▧</span><span class="nm">最底层壁纸</span></button>
     <button data-nav="order"><span class="dot">☰</span><span class="nm">卡片顺序</span></button>
+    <div class="nav-group">AI</div>
+    <button data-nav="ai"><span class="dot">✦</span><span class="nm">AI 与大模型</span></button>
     <div class="nav-group">插件</div>
     <div id="navPlugins"></div>
     <div class="nav-group">扩展</div>
@@ -115,6 +129,30 @@
         <label>访问白名单（每行一个 IP 或 CIDR，如 192.168.31.5 / 192.168.31.0/24）</label>
         <textarea id="allow" placeholder="留空 = 允许全部"></textarea>
         <div class="row"><button class="act" id="saveHost">保存主机设置</button></div>
+      </div>
+    </section>
+
+    <!-- AI 与大模型 -->
+    <section class="page" id="page-ai">
+      <h1>AI 与大模型</h1>
+      <div class="sub">字段自动来自 <code>config/ai.json</code>，提示词来自 <code>config/prompts/*.md</code>；
+        新增字段或提示词文件会自动出现在这里，保存后桥接服务下次请求自动生效。</div>
+      <div class="card">
+        <h2>AI 配置 <span class="sub">（config/ai.json）</span></h2>
+        <p class="hint">「演示模式」勾选时桥接不调用真实大模型/HA/ASR；填写 API Key 和 HA 后请取消勾选。
+          bridge 字段留空时面板使用环境变量 HOMECTL_BRIDGE（compose 默认 host.docker.internal:8787）。</p>
+        <div id="aiForm"></div>
+        <div class="row"><button class="act" id="aiSave">保存 AI 配置</button></div>
+      </div>
+      <div class="card">
+        <h2>提示词 <span class="sub">（config/prompts/*.md，自动发现）</span></h2>
+        <p class="hint">Agent.md = 小禾的人设与规则；User.md = 用户信息。也会自动加载目录里新加的 .md。</p>
+        <div id="aiPrompts"></div>
+        <div class="row">
+          <input id="newPromptName" type="text" placeholder="新提示词文件名，如 Memory.md" style="max-width:260px">
+          <button class="ghost small" id="addPrompt">添加提示词文件</button>
+        </div>
+        <div class="row"><button class="act" id="aiPromptsSave">保存提示词</button></div>
       </div>
     </section>
 
@@ -165,16 +203,23 @@
       <div class="sub" id="plSub"></div>
       <div class="tags" id="plTags"></div>
       <div class="card">
-        <h2>显示配置 <span class="sub">（config.json）</span></h2>
-        <div class="grid2">
-          <div><label>标题（主屏卡片顶部）</label><input type="text" id="plName"></div>
-          <div><label>副标题</label><input type="text" id="plSubtitle"></div>
+        <h2>插件配置 <span class="sub">（config.json，字段自动生成）</span></h2>
+        <div id="plConfigForm"></div>
+      </div>
+      <div class="card">
+        <h2>样式 <span class="sub">（style.json，字段自动生成）</span></h2>
+        <div id="plStyleForm"></div>
+      </div>
+      <div class="card" id="plPetCard" style="display:none">
+        <h2>宠物形象 <span class="sub">（AI 助手）</span></h2>
+        <p class="hint">上传一张透明底 PNG/JPG 作为 AI 宠物形象（存为插件目录里的 pet.png 并写入 config.json 的 pet 字段）；
+          不设置时显示默认的矢量小机器人。角色制作流程见 docs/pet.md。</p>
+        <div class="row">
+          <input id="plPetFile" type="file" accept="image/png,image/jpeg">
+          <button class="ghost" id="plPetUp">上传宠物图片</button>
         </div>
-        <h2 style="margin-top:16px">样式 <span class="sub">（style.json）</span></h2>
-        <div class="grid2">
-          <div><label>主色 accent（#rrggbb）</label><input type="text" id="plAccent" placeholder="#3B82F6"></div>
-          <div><label>辅色 accent2（#rrggbb）</label><input type="text" id="plAccent2" placeholder="#22C55E"></div>
-        </div>
+      </div>
+      <div class="card">
         <div class="row">
           <button class="act" id="plSave">保存</button>
           <button class="danger" id="plRemove">卸载插件</button>
@@ -187,7 +232,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-const state = { config: null, plugins: [], route: 'host' };
+const state = { config: null, plugins: [], ai: null, aiDraft: null, aiPrompts: null, route: 'host' };
 let toastTimer;
 
 function toast(msg, bad) {
@@ -212,6 +257,80 @@ const postJson = (path, body) =>
 const byId = (id) => state.plugins.find((p) => p.id === id);
 const pluginTitle = (id) => { const p = byId(id); return p ? (p.title || p.name) : id; };
 const firstChar = (s) => Array.from((s || '?').trim())[0] || '?';
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+/* ---------------- generic JSON form (auto-generated) ---------------- */
+function jsonField(grid, obj, key) {
+  const val = obj[key];
+  const wrap = document.createElement('div');
+  wrap.className = 'jrow';
+
+  if (typeof val === 'boolean') {
+    const lab = document.createElement('label');
+    lab.className = 'inline';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = val;
+    cb.onchange = () => { obj[key] = cb.checked; };
+    lab.append(cb, document.createTextNode(key));
+    wrap.appendChild(lab);
+  } else {
+    const lab = document.createElement('label');
+    lab.textContent = key;
+    wrap.appendChild(lab);
+    if (Array.isArray(val)) {
+      wrap.classList.add('span2');
+      const ta = document.createElement('textarea');
+      ta.value = JSON.stringify(val, null, 2);
+      ta.oninput = () => {
+        try { obj[key] = JSON.parse(ta.value); ta.style.borderColor = ''; }
+        catch (e) { ta.style.borderColor = 'var(--danger)'; }
+      };
+      wrap.appendChild(ta);
+    } else if (val === null || val === undefined) {
+      const inp = document.createElement('input');
+      inp.type = 'text'; inp.value = 'null'; inp.disabled = true;
+      wrap.appendChild(inp);
+    } else if (typeof val === 'number') {
+      const inp = document.createElement('input');
+      inp.type = 'number'; inp.step = 'any'; inp.value = val;
+      inp.oninput = () => { const n = Number(inp.value); if (!isNaN(n)) obj[key] = n; };
+      wrap.appendChild(inp);
+    } else if (typeof val === 'string') {
+      const multiline = val.includes('\n') || val.length > 90;
+      const el = document.createElement(multiline ? 'textarea' : 'input');
+      if (el.tagName === 'INPUT') el.type = 'text';
+      el.value = val;
+      el.oninput = () => { obj[key] = el.value; };
+      if (multiline) wrap.classList.add('span2');
+      wrap.appendChild(el);
+    } else if (typeof val === 'object') {
+      wrap.classList.add('span2');
+      const grp = document.createElement('div');
+      grp.className = 'jgroup';
+      const t = document.createElement('div');
+      t.className = 'jtitle';
+      t.textContent = key;
+      grp.appendChild(t);
+      const inner = document.createElement('div');
+      inner.className = 'formgrid';
+      Object.keys(val).forEach((k) => jsonField(inner, val, k));
+      grp.appendChild(inner);
+      wrap.appendChild(grp);
+    }
+  }
+  grid.appendChild(wrap);
+}
+
+function renderJsonForm(container, obj) {
+  container.innerHTML = '';
+  const grid = document.createElement('div');
+  grid.className = 'formgrid';
+  Object.keys(obj || {}).forEach((k) => jsonField(grid, obj, k));
+  const empty = !Object.keys(obj || {}).length;
+  if (empty) grid.innerHTML = '<div class="sub">（空）</div>';
+  container.appendChild(grid);
+}
 
 /* ---------------- routing ---------------- */
 function go(route) {
@@ -253,6 +372,8 @@ function render() {
   if (page === 'host') {
     $('port').value = state.config.server.port;
     $('allow').value = (state.config.server.allow || []).join('\n');
+  } else if (page === 'ai') {
+    renderAi();
   } else if (page === 'wallpaper') {
     refreshWallpaper();
   } else if (page === 'order') {
@@ -272,6 +393,57 @@ $('saveHost').onclick = async () => {
     await reload();
   } catch (e) { toast('保存失败：' + e.message, true); }
 };
+
+/* ---------------- AI / prompts ---------------- */
+function renderAi() {
+  if (!state.aiDraft) state.aiDraft = clone(state.ai.config || {});
+  if (!state.aiPrompts) state.aiPrompts = clone(state.ai.prompts || {});
+  renderJsonForm($('aiForm'), state.aiDraft);
+  renderPrompts();
+}
+
+function renderPrompts() {
+  const box = $('aiPrompts');
+  box.innerHTML = '';
+  const names = Object.keys(state.aiPrompts);
+  if (!names.length) box.innerHTML = '<div class="sub">（还没有提示词文件）</div>';
+  names.forEach((name) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'jgroup';
+    const title = document.createElement('div');
+    title.className = 'jtitle';
+    title.textContent = name;
+    const ta = document.createElement('textarea');
+    ta.style.minHeight = '130px';
+    ta.value = state.aiPrompts[name];
+    ta.oninput = () => { state.aiPrompts[name] = ta.value; };
+    wrap.append(title, ta);
+    box.appendChild(wrap);
+  });
+}
+
+$('addPrompt').onclick = () => {
+  let name = $('newPromptName').value.trim();
+  if (!name) { toast('先输入文件名', true); return; }
+  if (!/\.md$/i.test(name)) name += '.md';
+  if (!/^[A-Za-z0-9._-]+\.md$/i.test(name)) { toast('文件名只能包含字母数字 . _ - 且以 .md 结尾', true); return; }
+  if (name in state.aiPrompts) { toast('已存在 ' + name, true); return; }
+  state.aiPrompts[name] = '';
+  $('newPromptName').value = '';
+  renderPrompts();
+};
+
+async function saveAi(promptsToo) {
+  try {
+    await postJson('/api/ai', { config: state.aiDraft, prompts: state.aiPrompts });
+    toast(promptsToo ? '提示词已保存' : 'AI 配置已保存');
+    state.aiDraft = null;
+    state.aiPrompts = null;
+    await reload();
+  } catch (e) { toast('保存失败：' + e.message, true); }
+}
+$('aiSave').onclick = () => saveAi(false);
+$('aiPromptsSave').onclick = () => saveAi(true);
 
 /* ---------------- wallpaper ---------------- */
 function refreshWallpaper() { $('wp').src = '/api/wallpaper?t=' + Date.now(); }
@@ -359,18 +531,35 @@ function renderPlugin(id) {
   add((p.type === 'native' ? 'native · ' + (p.impl || 'page') : 'image') + ' · v' + p.version);
   if (p.error) add(p.error, 'err');
   else add(on ? '已显示在主屏' : '未显示在主屏', on ? 'on' : '');
-  $('plName').value = p.title || '';
-  $('plSubtitle').value = p.subtitle || '';
-  $('plAccent').value = p.accent || '';
-  $('plAccent2').value = p.accent2 || '';
+
+  const curConfig = clone(p.config || {});
+  const curStyle = clone(p.style || {});
+  if (p.type === 'image' && curConfig.image === undefined) curConfig.image = 'card.png';
+  renderJsonForm($('plConfigForm'), curConfig);
+  renderJsonForm($('plStyleForm'), curStyle);
+
+  $('plPetCard').style.display = p.id === '@gagapony/ai-assistant' ? '' : 'none';
+  $('plPetUp').onclick = async () => {
+    const f = $('plPetFile').files[0];
+    if (!f) { toast('先选择一张 PNG / JPG 图片', true); return; }
+    const ext = /\.jpe?g$/i.test(f.name) ? 'jpg' : 'png';
+    const name = 'pet.' + ext;
+    $('plPetUp').disabled = true;
+    try {
+      const base64 = await readB64(f);
+      await postJson('/api/plugins/asset/' + encodeURIComponent(p.id), { name, base64 });
+      curConfig.pet = name;
+      renderJsonForm($('plConfigForm'), curConfig);
+      await postJson('/api/plugins/save/' + encodeURIComponent(p.id), { config: curConfig, style: curStyle });
+      toast('宠物形象已更新');
+      await reload();
+    } catch (e) { toast('上传失败：' + e.message, true); }
+    $('plPetUp').disabled = false;
+  };
+
   $('plSave').onclick = async () => {
     try {
-      const cfg = { title: $('plName').value, subtitle: $('plSubtitle').value };
-      if (p.type === 'image') cfg.image = 'card.png';
-      const style = {};
-      if ($('plAccent').value.trim()) style.accent = $('plAccent').value.trim();
-      if ($('plAccent2').value.trim()) style.accent2 = $('plAccent2').value.trim();
-      await postJson('/api/plugins/save/' + encodeURIComponent(p.id), { config: cfg, style });
+      await postJson('/api/plugins/save/' + encodeURIComponent(p.id), { config: curConfig, style: curStyle });
       toast('已保存 ' + p.name);
       await reload();
     } catch (e) { toast('保存失败：' + e.message, true); }
@@ -458,9 +647,12 @@ document.querySelectorAll('nav button[data-nav]').forEach((b) => {
 });
 
 async function reload() {
-  const [config, plugins] = await Promise.all([api('/api/config'), api('/api/plugins')]);
+  const [config, plugins, ai] = await Promise.all([
+    api('/api/config'), api('/api/plugins'), api('/api/ai'),
+  ]);
   state.config = config;
   state.plugins = plugins;
+  state.ai = ai;
   render();
 }
 
@@ -468,8 +660,12 @@ async function reload() {
   const h = location.hash.replace(/^#\//, '');
   state.route = h || 'host';
   window.addEventListener('hashchange', () => {
-    state.route = location.hash.replace(/^#\//, '') || 'host';
-    render();
+    const next = location.hash.replace(/^#\//, '') || 'host';
+    if (next !== state.route) {
+      // leaving a page with unsaved AI edits? keep drafts within this session
+      state.route = next;
+      render();
+    }
   });
   reload().catch((e) => toast('加载失败：' + e.message, true));
 })();

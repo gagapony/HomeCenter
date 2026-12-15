@@ -3,10 +3,46 @@
 #include <stdio.h>
 #include <time.h>
 
+#include "ai/ai_client.h"
 #include "ui/core/ui.h"
+#include "ui/core/ui_params.h"
 
+static lv_obj_t *lbl_desc, *lbl_temp, *lbl_place, *lbl_tomorrow, *lbl_humi;
 static lv_obj_t *lbl_clock, *lbl_date, *lbl_greet;
-static lv_timer_t *clock_timer;
+static lv_timer_t *clock_timer, *weather_timer;
+static int weather_countdown = 0; /* seconds until the next fetch */
+static bool weather_pending;
+
+static void on_weather(bool ok, const char *body, const char *text)
+{
+    (void)text;
+    weather_pending = false;
+    char desc[32], temp[16], place[96], tomorrow[48], humidity[16];
+    if (!ok || !ai_json_string(body, "desc", desc, sizeof(desc))) {
+        weather_countdown = UI_AI_WEATHER_RETRY_SEC;
+        return;
+    }
+    if (ai_json_string(body, "temp", temp, sizeof(temp)) && lbl_temp) lv_label_set_text(lbl_temp, temp);
+    if (ai_json_string(body, "place", place, sizeof(place)) && lbl_place) lv_label_set_text(lbl_place, place);
+    if (ai_json_string(body, "tomorrow", tomorrow, sizeof(tomorrow)) && lbl_tomorrow)
+        lv_label_set_text(lbl_tomorrow, tomorrow);
+    if (ai_json_string(body, "humidity", humidity, sizeof(humidity)) && lbl_humi)
+        lv_label_set_text(lbl_humi, humidity);
+    if (lbl_desc) lv_label_set_text(lbl_desc, desc);
+    weather_countdown = UI_AI_WEATHER_REFRESH_SEC;
+}
+
+static void weather_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (weather_pending) return;
+    if (weather_countdown > 0) {
+        weather_countdown--;
+        return;
+    }
+    weather_countdown = UI_AI_WEATHER_RETRY_SEC;
+    if (ai_client_weather(on_weather)) weather_pending = true;
+}
 
 static void clock_tick(lv_timer_t *t)
 {
@@ -37,18 +73,23 @@ void ai_weather_build(lv_obj_t *parent, int gap, int pad)
     lv_obj_set_style_pad_row(card, CFG.gap_sm, 0);
 
     lv_obj_t *r1 = ui_row(card, CFG.gap_sm);
-    ui_label(r1, "晴", CFG.font_title, CFG.warning);
-    ui_label(r1, "24°C", CFG.font_num, CFG.text);
+    lbl_desc = ui_label(r1, "--", CFG.font_title, CFG.warning);
+    lbl_temp = ui_label(r1, "--°C", CFG.font_num, CFG.text);
     lv_obj_t *sp = ui_label(r1, "", CFG.font_small, CFG.text_dim);
     lv_obj_set_flex_grow(sp, 1);
-    lv_obj_t *place = ui_label(r1, "杭州 / 东南风 2 级", CFG.font_small, CFG.text_dim);
-    lv_label_set_long_mode(place, LV_LABEL_LONG_MODE_DOTS);
+    lbl_place = ui_label(r1, "获取天气...", CFG.font_small, CFG.text_dim);
+    lv_label_set_long_mode(lbl_place, LV_LABEL_LONG_MODE_DOTS);
 
     lv_obj_t *r2 = ui_row(card, CFG.gap_sm);
-    ui_label(r2, "明天 26° / 17°", CFG.font_small, CFG.text_dim);
+    lbl_tomorrow = ui_label(r2, "--° / --°", CFG.font_small, CFG.text_dim);
     lv_obj_t *sp2 = ui_label(r2, "", CFG.font_small, CFG.text_dim);
     lv_obj_set_flex_grow(sp2, 1);
-    ui_label(r2, "湿度 48%", CFG.font_small, CFG.text_dim);
+    lbl_humi = ui_label(r2, "湿度 --%", CFG.font_small, CFG.text_dim);
+
+    weather_countdown = 0;
+    weather_pending = false;
+    weather_timer = lv_timer_create(weather_tick, 1000, NULL);
+    weather_tick(NULL);
 }
 
 void ai_clock_build(lv_obj_t *parent, int gap, int pad)
@@ -72,7 +113,12 @@ void ai_clock_build(lv_obj_t *parent, int gap, int pad)
 
 void ai_weather_deinit(void)
 {
+    ai_client_cancel_weather();
     if (clock_timer) lv_timer_delete(clock_timer);
+    if (weather_timer) lv_timer_delete(weather_timer);
     clock_timer = NULL;
+    weather_timer = NULL;
+    weather_pending = false;
     lbl_clock = lbl_date = lbl_greet = NULL;
+    lbl_desc = lbl_temp = lbl_place = lbl_tomorrow = lbl_humi = NULL;
 }

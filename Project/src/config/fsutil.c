@@ -37,10 +37,17 @@ void sb_addf(sbuf_t *b, const char *fmt, ...)
 
 void sb_add_json_str(sbuf_t *b, const char *s)
 {
-    char esc[1024];
-    json_escape(s ? s : "", esc, sizeof(esc));
     sb_add(b, "\"");
-    sb_add(b, esc);
+    const unsigned char *p = (const unsigned char *)(s ? s : "");
+    char tmp[8];
+    for (; *p; p++) {
+        if (*p == '"' || *p == '\\') { tmp[0] = '\\'; tmp[1] = (char)*p; tmp[2] = 0; sb_add(b, tmp); }
+        else if (*p == '\n') sb_add(b, "\\n");
+        else if (*p == '\r') sb_add(b, "\\r");
+        else if (*p == '\t') sb_add(b, "\\t");
+        else if (*p < 0x20) { snprintf(tmp, sizeof(tmp), "\\u%04x", *p); sb_add(b, tmp); }
+        else { tmp[0] = (char)*p; tmp[1] = 0; sb_add(b, tmp); }
+    }
     sb_add(b, "\"");
 }
 

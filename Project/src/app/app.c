@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "ai/ai_state.h"
+#include "ai/ai_voice.h"
 #include "config/config.h"
 #include "hal/input.h"
 #include "hal/screen.h"
@@ -156,6 +157,7 @@ static void apply_config_changes(void)
     config_host_t h;
     config_host(&h);
     if (ch & CONFIG_CHANGE_WALLPAPER) background_set_path(h.wallpaper);
+    if (ch & CONFIG_CHANGE_AI) ai_voice_apply_config();
     if ((ch & CONFIG_CHANGE_PAGES) || pch) {
         ui_sheet_close();
         ui_deck_init(page_ptrs, 0); /* drop old cards first (also unloads pages) */
@@ -174,6 +176,7 @@ void app_pump(void)
         screen_invalidate_all();
     lv_timer_handler();
     ui_deck_tick();
+    ai_voice_tick();
     tick_plugins();
     if (output && output->tick) output->tick();
 }
@@ -194,6 +197,7 @@ int app_run(const app_config_t *cfg)
     lv_init();
     lv_tick_set_cb(tick_cb);
     ai_init();
+    ai_voice_init();
 
     screen_init(cfg->w, cfg->h);
     lv_indev_t *indev = input_init(lv_display_get_default());
@@ -225,6 +229,7 @@ int app_run(const app_config_t *cfg)
             usleep(2000);
         }
     }
+    ai_voice_shutdown();
     if (output->shutdown) output->shutdown();
     fflush(stdout);
     return rc;

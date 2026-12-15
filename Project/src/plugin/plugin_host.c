@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -339,6 +340,20 @@ char *plugin_list_json(void)
         sb_add_json_str(&b, p->accent2);
         sb_add(&b, ",\"error\":");
         sb_add_json_str(&b, p->error);
+        sb_add(&b, ",\"config\":");
+        char *cfg_text = p->config && json_type(p->config) == JSON_OBJ ? json_serialize(p->config) : NULL;
+        sb_add(&b, cfg_text ? cfg_text : "{}");
+        free(cfg_text);
+        sb_add(&b, ",\"style\":");
+        char spath[PLUGIN_PATH_MAX * 2 + 32];
+        snprintf(spath, sizeof(spath), "%s/%s", p->dir, PLUGIN_STYLE);
+        char *stext = read_file(spath, NULL);
+        json_value_t *style = stext ? json_parse(stext) : NULL;
+        free(stext);
+        char *style_text = style && json_type(style) == JSON_OBJ ? json_serialize(style) : NULL;
+        sb_add(&b, style_text ? style_text : "{}");
+        free(style_text);
+        json_free(style);
         sb_addf(&b, ",\"enabled\":%s}", enabled ? "true" : "false");
         json_free(p->config);
     }
@@ -459,4 +474,26 @@ bool plugin_remove(const char *id)
     rm_rf(dir);
     flag_change();
     return true;
+}
+
+bool plugin_asset_save(const char *id, const char *name, const char *b64)
+{
+    if (!valid_file_name(name) || !b64) return false;
+    const char *dot = strrchr(name, '.');
+    if (!dot || (strcasecmp(dot, ".png") && strcasecmp(dot, ".jpg") && strcasecmp(dot, ".jpeg")))
+        return false;
+    char dir[PLUGIN_PATH_MAX * 2];
+    if (!dir_of_id(id, dir, sizeof(dir)) || access(dir, R_OK) != 0) return false;
+    size_t len = 0;
+    uint8_t *raw = b64_decode(b64, &len);
+    if (!raw) return false;
+    bool ok = len > 0 && len <= 8 * 1024 * 1024;
+    if (ok) {
+        char path[PLUGIN_PATH_MAX * 2 + 128];
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        ok = write_file_atomic(path, raw, len);
+    }
+    free(raw);
+    if (ok) flag_change();
+    return ok;
 }

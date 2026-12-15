@@ -51,7 +51,7 @@ services:
       - ./Project:/work
     environment:
       BRIDGE_PORT: "8787"
-      BRIDGE_MOCK: ${BRIDGE_MOCK:-1}
+      BRIDGE_MOCK: ${BRIDGE_MOCK:-}
       HA_URL: ${HA_URL:-}
       HA_TOKEN: ${HA_TOKEN:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}

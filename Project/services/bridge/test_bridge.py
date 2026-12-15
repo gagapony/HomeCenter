@@ -37,3 +37,114 @@ assert calls == [
     ("switch.bedroom_light", "on"),
 ], calls
 print("BRIDGE RULES PASS")
+
+# ---------------------------------------------------------------- voice / weather / prompts
+b.MOCK = True
+b.LOCATION = "测试小区"
+b.PROMPT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "config", "prompts")
+b.DEFAULT_AGENT_MD = "默认人设"
+
+agent = b.load_prompt("Agent.md", b.DEFAULT_AGENT_MD)
+user = b.load_prompt("User.md")
+assert agent and agent != b.DEFAULT_AGENT_MD, agent
+assert user, user
+print("ok: prompts loaded (Agent.md / User.md)")
+
+d = b.get_weather()
+assert d["ok"] and "测试小区" in d["place"] and d["temp"].endswith("°C"), d
+assert d["tomorrow"].startswith("明天") and d["humidity"].startswith("湿度"), d
+print("ok: mock weather ->", d["desc"], d["temp"], d["place"])
+
+t1, t2 = b.mock_transcript(), b.mock_transcript()
+assert t1 in b.MOCK_UTTERANCES and t2 in b.MOCK_UTTERANCES and t1 != t2, (t1, t2)
+print("ok: mock transcript rotation ->", t1)
+
+# llm_ask injects Agent.md + User.md into the system prompt
+b.MOCK = False
+b.DS_KEY = "k"
+b.ha_entities = lambda force=False: []
+captured = {}
+
+
+def fake_ds_chat(messages, tools=None):
+    captured["messages"] = messages
+    return {"choices": [{"message": {"content": "好的"}}]}
+
+
+b.ds_chat = fake_ds_chat
+reply, _ = b.llm_ask("你好")
+system_msg = captured["messages"][0]["content"]
+assert reply == "好的" and agent in system_msg and user in system_msg, system_msg
+print("ok: llm_ask uses Agent.md + User.md")
+
+# settings file hot-reload (config/ai.json > env)
+import json as _json
+import tempfile
+
+with tempfile.TemporaryDirectory() as td:
+    cfgp = os.path.join(td, "ai.json")
+    os.makedirs(os.path.join(td, "prompts"))
+    with open(os.path.join(td, "prompts", "Memory.md"), "w", encoding="utf-8") as f:
+        f.write("记住我是测试用户")
+    with open(cfgp, "w", encoding="utf-8") as f:
+        _json.dump({
+            "wake_word": "小禾小禾",
+            "location": "苏州",
+            "mock": True,
+            "llm": {"base_url": "http://llm.test/v1", "model": "m1", "api_key": "sk-test"},
+            "asr": {"url": "http://asr.test", "model": "asr1", "api_key": "k2"},
+            "ha": {"url": "http://ha.test/", "token": "t", "domains": "light,sensor"},
+        }, f)
+    old_env_mock = os.environ.pop("BRIDGE_MOCK", None)
+    old_cfg, old_prompts = b.CONFIG_PATH, b.PROMPT_DIR
+    try:
+        b.CONFIG_PATH = cfgp
+        b.PROMPT_DIR = os.path.join(td, "prompts")
+        b.reload_settings(force=True)
+        assert b.LOCATION == "苏州" and b.MOCK is True, (b.LOCATION, b.MOCK)
+        assert b.DS_KEY == "sk-test" and b.DS_MODEL == "m1" and b.DS_URL == "http://llm.test/v1"
+        assert b.ASR_URL == "http://asr.test" and b.HA_URL == "http://ha.test"
+        assert b.HA_DOMAINS == ["light", "sensor"]
+        assert b.load_prompt("Memory.md") == "记住我是测试用户"
+        # explicit file mock=false wins over auto
+        _json.dump({"location": "苏州", "mock": False}, open(cfgp, "w", encoding="utf-8"))
+        b.reload_settings(force=True)
+        assert b.MOCK is False and b.LOCATION == "苏州"
+    finally:
+        b.CONFIG_PATH, b.PROMPT_DIR = old_cfg, old_prompts
+        if old_env_mock is not None:
+            os.environ["BRIDGE_MOCK"] = old_env_mock
+        b.reload_settings(force=True)
+print("ok: settings hot-reload from ai.json")
+
+print("BRIDGE ALL PASS")
+
+# ---------------------------------------------------------------- http endpoints
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+b.MOCK = True
+b.LOCATION = "测试小区"
+b.reload_settings = lambda force=False: None
+srv = ThreadingHTTPServer(("127.0.0.1", 0), b.Handler)
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+try:
+    base = f"http://127.0.0.1:{port}"
+    h = _json.loads(urllib.request.urlopen(base + "/health").read())
+    assert h["ok"] and h["mock"] and h["location"] == "测试小区", h
+    w = _json.loads(urllib.request.urlopen(base + "/weather").read())
+    assert w["ok"] and "测试小区" in w["place"], w
+    r = urllib.request.Request(base + "/listen", data=b"RIFFfakewav", method="POST",
+                               headers={"Content-Type": "audio/wav"})
+    res = _json.loads(urllib.request.urlopen(r).read())
+    assert res.get("text") and res.get("reply"), res
+    r2 = urllib.request.Request(base + "/ask", data=_json.dumps({"text": "小禾小禾，还有多久打印完"}).encode(),
+                                method="POST", headers={"Content-Type": "application/json"})
+    res2 = _json.loads(urllib.request.urlopen(r2).read())
+    assert "42" in res2["reply"], res2
+finally:
+    srv.shutdown()
+print("ok: HTTP endpoints /health /weather /listen /ask")
+print("BRIDGE HTTP PASS")

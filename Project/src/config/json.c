@@ -227,6 +227,18 @@ const json_value_t *json_at(const json_value_t *v, int idx)
     return v->items[idx];
 }
 
+const char *json_key_at(const json_value_t *obj, int idx)
+{
+    if (!obj || obj->type != JSON_OBJ || idx < 0 || idx >= obj->n) return NULL;
+    return obj->keys[idx];
+}
+
+const json_value_t *json_val_at(const json_value_t *obj, int idx)
+{
+    if (!obj || obj->type != JSON_OBJ || idx < 0 || idx >= obj->n) return NULL;
+    return obj->items[idx];
+}
+
 const char *json_str(const json_value_t *v, const char *def)
 {
     return (v && v->type == JSON_STR) ? v->str : def;

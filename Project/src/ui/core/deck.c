@@ -265,6 +265,7 @@ void ui_deck_init(const ui_page_t *const *pages, int n_pages)
 {
     deck_teardown();
     count = n_pages < MAX_PAGES ? n_pages : MAX_PAGES;
+    if (count <= 0) return; /* transient call while pages are being reloaded */
 
     for (int i = 0; i < count; i++) {
         const ui_page_t *p = pages[i];

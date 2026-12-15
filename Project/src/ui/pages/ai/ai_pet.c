@@ -6,18 +6,49 @@
 #include <string.h>
 
 static struct {
+    lv_obj_t *box;
     lv_obj_t *eyes[2];
     lv_obj_t *mouth;
+    lv_obj_t *img;
     lv_timer_t *timer;
     int tick;
     ai_state_t state;
     int eye_w, eye_h;
+    bool use_image;
 } pet;
+
+static void pet_apply_image(void)
+{
+    int dy = 0;
+    switch (pet.state) {
+    case AI_LISTENING:
+        dy = -UI_AI_PET_IMG_LIFT_PX;
+        break;
+    case AI_THINKING:
+        dy = UI_AI_PET_IMG_DROOP_PX;
+        break;
+    case AI_SPEAKING: {
+        int step = pet.tick % (UI_AI_PET_MOUTH_STEPS * 2);
+        if (step > UI_AI_PET_MOUTH_STEPS) step = UI_AI_PET_MOUTH_STEPS * 2 - step;
+        dy = -step * UI_AI_PET_IMG_BOUNCE_PX / UI_AI_PET_MOUTH_STEPS;
+        break;
+    }
+    case AI_IDLE:
+    default:
+        dy = 0;
+        break;
+    }
+    lv_obj_set_style_translate_y(pet.img, dy, 0);
+}
 
 static void pet_tick(lv_timer_t *t)
 {
     (void)t;
     pet.tick++;
+    if (pet.use_image) {
+        pet_apply_image();
+        return;
+    }
     int blink = (pet.state == AI_IDLE) &&
                 (pet.tick % UI_AI_PET_BLINK_TICKS == 0 || pet.tick % UI_AI_PET_BLINK_TICKS == 1);
     int eye_h = pet.eye_h;
@@ -56,14 +87,17 @@ void ai_pet_set_state(ai_state_t st)
     if (pet.timer) pet_tick(pet.timer);
 }
 
-void ai_pet_build(lv_obj_t *parent, lv_event_cb_t on_tap, void *user_data)
+void ai_pet_build(lv_obj_t *parent, lv_event_cb_t on_tap, void *user_data,
+                  const char *image_path)
 {
     int size = CFG.pet_head;
     pet.eye_w = CFG.pet_eye_w;
     pet.eye_h = CFG.pet_eye_h;
     pet.state = AI_IDLE;
+    pet.use_image = image_path && *image_path;
 
     lv_obj_t *box = lv_obj_create(parent);
+    pet.box = box;
     lv_obj_set_size(box, CFG.pet_box, CFG.pet_box);
     lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(box, 0, 0);
@@ -71,6 +105,18 @@ void ai_pet_build(lv_obj_t *parent, lv_event_cb_t on_tap, void *user_data)
     lv_obj_set_scrollable(box, false);
     lv_obj_set_clickable(box, true);
     if (on_tap) lv_obj_add_event_cb(box, on_tap, LV_EVENT_CLICKED, user_data);
+
+    if (pet.use_image) {
+        pet.img = lv_image_create(box);
+        lv_obj_set_size(pet.img, CFG.pet_box, CFG.pet_box);
+        lv_obj_center(pet.img);
+        lv_image_set_src(pet.img, image_path);
+        lv_image_set_inner_align(pet.img, LV_IMAGE_ALIGN_CONTAIN);
+        lv_obj_set_clickable(pet.img, false);
+        lv_obj_set_scrollable(pet.img, false);
+        pet.timer = lv_timer_create(pet_tick, UI_AI_PET_TICK_MS, NULL);
+        return;
+    }
 
     /* head */
     lv_obj_t *head = lv_obj_create(box);

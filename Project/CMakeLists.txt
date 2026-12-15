@@ -20,18 +20,29 @@ add_subdirectory("${LVGL_DIR}" "${CMAKE_BINARY_DIR}/lvgl")
 # The browser screencast output is optional: -DHOMECTL_WITH_WEB=OFF builds a
 # plain lvgl app with no sockets, no threads, no http.
 option(HOMECTL_WITH_WEB "Build the browser screencast screen output" ON)
+# Audio backend: OFF = simulator (tap = wake word, synthetic sine speech),
+# ON = hardware/KWS backend template in src/hal/audio_hw_arm.c (HOMECTL_AUDIO_HW=1).
+option(HOMECTL_AUDIO_HW "Use the hardware audio/KWS backend" OFF)
 
 set(HC_WARNINGS -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation
     -Werror=implicit-function-declaration)
 
 # --- layers ----------------------------------------------------------------
 # hal: host/hardware boundary (screen, input, fs)
+if(HOMECTL_AUDIO_HW)
+  set(HC_AUDIO_BACKEND src/hal/audio_hw_arm.c)
+else()
+  set(HC_AUDIO_BACKEND src/hal/audio_hw_mock.c)
+endif()
 add_library(hal_core STATIC
   src/hal/fs.c
   src/hal/input.c
   src/hal/screen.c
+  src/hal/audio.c
+  ${HC_AUDIO_BACKEND}
 )
 target_include_directories(hal_core PUBLIC src)
+target_compile_definitions(hal_core PUBLIC HOMECTL_AUDIO_HW=$<BOOL:${HOMECTL_AUDIO_HW}>)
 target_link_libraries(hal_core PUBLIC lvgl m pthread)
 
 # ui core: theme/tokens, glass, background, widgets, sheet, stage, status bar
@@ -47,13 +58,6 @@ add_library(ui_core STATIC
 )
 target_link_libraries(ui_core PUBLIC lvgl m hal_core)
 
-# assistant service layer
-add_library(ai_core STATIC
-  src/ai/ai_state.c
-  src/ai/ai_client.c
-)
-target_link_libraries(ai_core PUBLIC hal_core)
-
 # config + plugin host: host config, plugin scan/load/unload, admin helpers
 add_library(config_core STATIC
   src/config/json.c
@@ -62,6 +66,14 @@ add_library(config_core STATIC
   src/plugin/plugin_host.c
 )
 target_link_libraries(config_core PUBLIC hal_core ${CMAKE_DL_LIBS} pthread)
+
+# assistant service layer
+add_library(ai_core STATIC
+  src/ai/ai_state.c
+  src/ai/ai_client.c
+  src/ai/ai_voice.c
+)
+target_link_libraries(ai_core PUBLIC hal_core config_core)
 
 foreach(t hal_core ui_core ai_core config_core)
   target_compile_options(${t} PRIVATE ${HC_WARNINGS})

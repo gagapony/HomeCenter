@@ -62,6 +62,7 @@ char *plugin_list_json(void);
 bool plugin_save(const char *id, const char *json_body); /* {"config":{..},"style":{..}} */
 bool plugin_install(const char *json_body);
 bool plugin_remove(const char *id);
+bool plugin_asset_save(const char *id, const char *name, const char *b64); /* png/jpg in plugin dir */
 int plugin_take_changes(void);
 
 #endif

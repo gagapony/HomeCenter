@@ -1,0 +1,21 @@
+{
+  "wake_word": "小禾小禾",
+  "bridge": "",
+  "location": "杭州",
+  "mock": true,
+  "llm": {
+    "base_url": "https://api.deepseek.com/chat/completions",
+    "model": "deepseek-chat",
+    "api_key": ""
+  },
+  "asr": {
+    "url": "",
+    "model": "FunAudioLLM/SenseVoiceSmall",
+    "api_key": ""
+  },
+  "ha": {
+    "url": "",
+    "token": "",
+    "domains": "light,switch,fan,cover,climate,humidifier,media_player,lock,sensor,binary_sensor"
+  }
+}

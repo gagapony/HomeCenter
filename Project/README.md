@@ -80,11 +80,13 @@ src/config/                 host 配置：
 src/plugin/                 ★ 插件体系（接口 + 宿主 + ABI）：
   plugin_api.h                ★ 插件 ABI（v1）：hc_host_api_t / hc_plugin_t / hc_plugin_entry
   plugin_host.{c,h}           扫描 plugins、解析清单/配置/样式、dlopen/dlclose、管理接口
-src/hal/                    screen(帧缓冲+lvgl display)、input(触摸)、fs(路径 + 资源写入)
+src/hal/                    screen(帧缓冲+lvgl display)、input(触摸)、fs(路径 + 资源写入)、
+                            audio(录音/VAD/唤醒词边界；audio_hw_mock.c 模拟，audio_hw_arm.c 硬件/KWS 模板)
 src/output/                 可选的屏幕输出：none / web/*
   web/web.c                   投屏 websocket + 静态文件 + 白名单校验
   web/api.c                   JSON 管理接口（/api/*）
-src/ai/                     助手服务层：ai_state（状态机）、ai_client（bridge 客户端）
+src/ai/                     助手服务层：ai_state（状态机）、ai_voice（唤醒→录音→WAV→/listen）、
+                            ai_client（bridge 客户端：/ask /listen /weather）
 src/ui/core/                与页面无关的 UI 基建：
   ui_params.h                 ★ 全部 UI 参数（尺寸比例/毛玻璃参数/圆角/间距/字体/颜色）
   theme.{c,h}                 把 ui_params.h 换算成 CFG 像素 token，安装 lvgl 主题
@@ -101,6 +103,9 @@ src/ui/pages/<name>/        内置页面的实现（编译成插件 .so，不链
   printer/                    3D 打印机：plugin_printer.c + printer_page.c + printer_sheets.c
   ai/                         AI 助手：plugin_ai.c + ai_page.c + ai_pet.c + ai_weather.c
 config/config.json          host 主配置
+config/ai.json              AI 配置：唤醒词 / bridge 地址 / 天气地址 / mock / llm / asr / ha
+config/prompts/*.md         提示词：Agent.md（人设与规则）、User.md（用户信息），自动发现
+docs/pet.md                 AI 宠物形象制作流程记录（dsh-pet）
 plugins/@owner/name/        插件目录（见下）
 services/bridge/bridge.py   小禾 bridge（家里服务器，Python 标准库）
 web/index.html              投屏客户端；web/admin.html 管理后台
@@ -142,8 +147,9 @@ web/index.html              投屏客户端；web/admin.html 管理后台
   缩放改 `size/pos/radius`，所以任何缩放比例下 lvgl 都能对它做真实的背景模糊；上层
   **内容卡片** 背景透明、只负责 `transform_scale` 缩放内容。拖动时卡片也是毛玻璃。
   卡片内的控件是第三层玻璃，叠在卡片之上再次模糊/染色。
-- 壁纸加载：启动/上传后把 jpg（tjpgd）或 png（lodepng）整张解码成 RGB888 缓存，
-  按 `LV_IMAGE_ALIGN_COVER` 铺满屏幕（不拉伸变形，超出裁掉）。
+- 壁纸加载：启动/上传后把 jpg（tjpgd）解码成 RGB888，或 png（lvgl 自带 lodepng 解码成
+  ARGB8888 并把 RGBA 换成 lvgl 的 BGRA），整张缓存；按 `LV_IMAGE_ALIGN_COVER` 居中铺满屏幕
+  （等比缩放，不拉伸变形，超出裁掉）。
 
 ## 壁纸与管理后台
 
@@ -155,6 +161,8 @@ web/index.html              投屏客户端；web/admin.html 管理后台
 
 ```
 config/config.json                          host 主配置
+config/ai.json                              AI / 大模型 / 天气地址配置（面板 + bridge 共用）
+config/prompts/Agent.md, User.md            提示词（新增 .md 会自动出现在后台）
 plugins/@owner/name/plugin.json             插件清单：id / name / version / type / impl / icon / description
 plugins/@owner/name/config.json             插件配置（每张卡片自己的配置项，宿主交还给实现）
 plugins/@owner/name/style.json              插件样式：accent / accent2（#rrggbb）
@@ -194,7 +202,7 @@ host 配置（缺失时自动生成）：
 | 文件 | 角色 | 内容 |
 |------|------|------|
 | `plugin.json` | 清单 | `id`、`name`、`version`、`type`（`native` / `image`）、`impl`（实现基名，默认 `page`）、`icon`、`description` |
-| `config.json` | 配置 | 插件自己的键值（`title`/`subtitle` 由宿主显示；其余键插件通过 `host->config_get` 读写） |
+| `config.json` | 配置 | 插件自己的键值（`title`/`subtitle` 由宿主显示；其余键插件通过 `host->config_get` 读写）。后台按 JSON 字段**自动生成表单**，只加键就自动出现，无需改后台 |
 | `style.json` | 样式 | `accent` / `accent2`（`#rrggbb`）：宿主在创建页面时临时覆盖主题色，卡片内使用 `CFG.accent` 的控件自动跟着变（例：打印机插件用 `#00AE42`） |
 | `page-<arch>.so` | 实现 | 原生插件：`type = "native"`，导出 `hc_plugin_entry()`，实现 ABI v1 |
 | `card.png` 等 | 资源 | 图片类插件（`type = "image"`）的图片，由宿主内置的 image 实现渲染；图标放 `icon.png` |
@@ -241,6 +249,44 @@ const hc_plugin_t *hc_plugin_entry(void);       /* 每个 .so 导出这一个符
 热加载：插件文件（`plugin.json`/`config.json`/`style.json`/`.so`）或卡片顺序变化时，宿主在
 lvgl 线程依次执行：关闭弹窗 → 拆除页面控件 → 调用旧插件的 `destroy()` → `dlclose` → 重新扫描/加载
 → 重建舞台。输出线程只写文件 + 置标志，不直接碰 lvgl。
+
+## 语音链路（唤醒 / 录音 / 转写 / 回答）
+
+```
+（硬件 KWS 或点宠物=模拟唤醒）→ ai_wake → audio 录音（16k 单声道）
+  → 能量 VAD 说完自动停 → 打包 WAV → POST bridge /listen
+  → bridge 调 ASR 转文字 → fast_intent / DeepSeek(+Agent.md/User.md) 回答
+  → UI 说话状态 → 回到待机
+```
+
+- **硬件边界**：`src/hal/audio.h` 只暴露 PCM + 唤醒回调；编译宏 `HOMECTL_AUDIO_HW`
+  选后端：
+  - `OFF`（默认）：`audio_hw_mock.c`，点宠物触发唤醒，合成 1.2s 正弦音 + 静音让 VAD 结束，
+    整条链路（WAV 上传、bridge 转写、回复）都能在 x86/ARM 仿真上跑通；
+  - `ON`（`-DHOMECTL_AUDIO_HW=ON`，宏值 1）：编进 `audio_hw_arm.c`，把 5 个函数换成真机
+    麦克风采集 + 本地 KWS（如 sherpa-onnx，唤醒词来自 `config/ai.json` 的 `wake_word`）。
+    VAD、WAV、HTTP、状态机都不用改。
+- **bridge**：`services/bridge/bridge.py`（`config/ai.json` 每个请求自动热加载，环境变量兜底）：
+  - 大模型：`llm.base_url` / `llm.model` / `llm.api_key`；系统提示词 = `config/prompts/Agent.md`
+    + `User.md` + 工具/实体说明；工具调用仍走 Home Assistant；
+  - ASR：`asr.url` / `asr.model` / `asr.api_key`（`POST /listen` 上传 WAV 转文字）；
+  - 天气：`location`（如「杭州」「杭州市西湖区」），`GET /weather` 用 Open-Meteo 地理编码 +
+    预报（无需 key），bridge 缓存 10 分钟；`mock: true` 时返回示例数据；
+  - `mock`：勾选时 /listen 返回轮换的示例语音文本、/weather 返回示例天气，不调真实服务。
+- **AI 卡片天气**：`ai_weather.c` 定时 `GET /weather`（30 秒问一次，bridge 侧有缓存），
+  地址改完后台保存后最迟 30 秒反映到面板。
+
+## 管理后台的自动 JSON 表单
+
+后台不再写死字段：`/api/plugins` 返回每个插件完整的 `config` / `style` JSON，
+`/api/ai` 返回整个 `config/ai.json` 和 `config/prompts/*.md`。前端把 JSON 递归渲染成表单：
+
+- 字符串 → 输入框（长文本/多行自动变 textarea），数字 → number，布尔 → 复选框，
+  数组/对象 → 递归分组或 JSON 文本域；
+- 之后插件 `config.json` / `style.json` 或 `config/ai.json` 里**加新字段会自动出现在后台**；
+  `config/prompts/` 里新增 `.md` 文件也会自动出现编辑框；
+- 插件页另有「宠物形象」上传（仅 AI 助手）：写入插件目录 `pet.png` 并更新 `config.json` 的
+  `pet` 字段，面板用图片替代矢量宠物（制作流程记录见 `docs/pet.md`）。
 
 ## 管理后台（左侧 options 栏）
 

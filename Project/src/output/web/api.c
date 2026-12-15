@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "config/config.h"
+#include "config/json.h"
 #include "plugin/plugin_host.h"
 #include "hal/fs.h"
 #include "output/web/http.h"
@@ -176,6 +177,49 @@ bool api_handle(int fd, const char *method, const char *path, const char *req, i
         free(buf);
         if (ok) send_ok(fd);
         else send_err(fd, 400, "save failed");
+        return true;
+    }
+    if (!strcmp(path, "/api/ai")) {
+        if (get) {
+            char *json = config_ai_admin_json();
+            if (json) {
+                send_json(fd, 200, json);
+                free(json);
+            } else {
+                send_err(fd, 400, "ai config unavailable");
+            }
+        } else if (post) {
+            size_t len = 0;
+            uint8_t *buf = read_body(fd, req, max, &len);
+            bool ok = buf && config_ai_admin_save((const char *)buf);
+            free(buf);
+            if (ok) send_ok(fd);
+            else send_err(fd, 400, "invalid ai config");
+        } else {
+            send_err(fd, 400, "method");
+        }
+        return true;
+    }
+    if (!strncmp(path, "/api/plugins/asset/", 19)) {
+        if (!post) {
+            send_err(fd, 400, "method");
+            return true;
+        }
+        char id[CONFIG_ID_MAX];
+        url_decode(path + 19, id, sizeof(id));
+        size_t len = 0;
+        uint8_t *buf = read_body(fd, req, max, &len);
+        bool ok = false;
+        if (buf) {
+            json_value_t *root = json_parse((const char *)buf);
+            const char *name = root ? json_get_str(root, "name", NULL) : NULL;
+            const char *b64 = root ? json_get_str(root, "base64", NULL) : NULL;
+            ok = name && b64 && plugin_asset_save(id, name, b64);
+            json_free(root);
+        }
+        free(buf);
+        if (ok) send_ok(fd);
+        else send_err(fd, 400, "asset save failed");
         return true;
     }
     if (!strcmp(path, "/api/plugins/install")) {

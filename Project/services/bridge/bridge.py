@@ -7,10 +7,14 @@ second) and executes it through Home Assistant (where Mijia and the printer
 already live). Python stdlib only.
 
   POST /ask     {"text": "..."}                -> {"reply": "...", "action": {...}}
-  POST /listen  (audio/wav bytes)              -> same, after ASR
+  POST /listen  (audio/wav bytes)              -> {"text": "...", "reply": "...", "action": ...}
+  GET  /weather                                -> weather card fields for config location
   GET  /health                                 -> {"ok": true, "mock": ..., "entities": n}
 
-env: BRIDGE_PORT, BRIDGE_MOCK, HA_URL, HA_TOKEN, DEEPSEEK_API_KEY,
+Settings come from config/ai.json (edited in the web admin; hot-reloaded per
+request) with env vars as fallback. Prompts live in config/prompts/Agent.md
+(agent rules) and config/prompts/User.md (user profile).
+env: BRIDGE_PORT, AI_CONFIG, BRIDGE_MOCK, HA_URL, HA_TOKEN, DEEPSEEK_API_KEY,
      DEEPSEEK_MODEL, DEEPSEEK_URL, ASR_URL, ASR_KEY, ASR_MODEL, HA_DOMAINS
 """
 import json
@@ -18,10 +22,29 @@ import os
 import re
 import sys
 import time
+import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _default_config_path():
+    env = os.environ.get("AI_CONFIG")
+    if env:
+        return env
+    cwd_cfg = os.path.join(os.getcwd(), "config", "ai.json")
+    if os.path.exists(cwd_cfg):
+        return cwd_cfg
+    return os.path.normpath(os.path.join(BASE_DIR, "..", "..", "config", "ai.json"))
+
+
+CONFIG_PATH = _default_config_path()
+PROMPT_DIR = os.path.join(os.path.dirname(os.path.abspath(CONFIG_PATH)), "prompts")
+
+# Defaults from env; reload_settings() overlays config/ai.json on top of them.
 PORT = int(os.environ.get("BRIDGE_PORT", "8787"))
 MOCK = os.environ.get("BRIDGE_MOCK", "1" if not os.environ.get("HA_URL") else "0") not in ("0", "", "false")
 HA_URL = os.environ.get("HA_URL", "").rstrip("/")
@@ -35,6 +58,80 @@ ASR_MODEL = os.environ.get("ASR_MODEL", "FunAudioLLM/SenseVoiceSmall")
 HA_DOMAINS = os.environ.get(
     "HA_DOMAINS", "light,switch,fan,cover,climate,humidifier,media_player,lock,sensor,binary_sensor"
 ).split(",")
+LOCATION = "杭州"
+
+DEFAULT_AGENT_MD = (
+    "你是家里的语音助手「小禾」，回答简短自然，控制在 30 字以内。\n"
+    "需要控制设备或查询状态时必须调用工具，不要编造设备状态。"
+)
+_cfg_sig = object()
+
+
+def reload_settings(force=False):
+    """Read config/ai.json (edited by the web admin) and apply it over env defaults."""
+    global MOCK, HA_URL, HA_TOKEN, DS_KEY, DS_MODEL, DS_URL
+    global ASR_URL, ASR_KEY, ASR_MODEL, HA_DOMAINS, LOCATION, _cfg_sig
+    try:
+        sig = os.stat(CONFIG_PATH).st_mtime_ns
+    except OSError:
+        sig = None
+    if not force and sig == _cfg_sig:
+        return
+    _cfg_sig = sig
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            cfg = json.load(f)
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except Exception:  # noqa: BLE001 - missing/broken file falls back to env
+        cfg = {}
+
+    def pick(path, envname, default=""):
+        node = cfg
+        for k in path.split("."):
+            node = node.get(k) if isinstance(node, dict) else None
+        if isinstance(node, str) and node:
+            return node
+        v = os.environ.get(envname)
+        if v not in (None, ""):
+            return v
+        return default
+
+    HA_URL = pick("ha.url", "HA_URL").rstrip("/")
+    HA_TOKEN = pick("ha.token", "HA_TOKEN")
+    DS_KEY = pick("llm.api_key", "DEEPSEEK_API_KEY")
+    DS_MODEL = pick("llm.model", "DEEPSEEK_MODEL", "deepseek-chat")
+    DS_URL = pick("llm.base_url", "DEEPSEEK_URL", "https://api.deepseek.com/chat/completions")
+    ASR_URL = pick("asr.url", "ASR_URL")
+    ASR_KEY = pick("asr.api_key", "ASR_KEY")
+    ASR_MODEL = pick("asr.model", "ASR_MODEL", "FunAudioLLM/SenseVoiceSmall")
+    domains = pick(
+        "ha.domains",
+        "HA_DOMAINS",
+        "light,switch,fan,cover,climate,humidifier,media_player,lock,sensor,binary_sensor",
+    )
+    HA_DOMAINS = [d.strip() for d in domains.split(",") if d.strip()]
+    LOCATION = pick("location", "BRIDGE_LOCATION", "杭州")
+    env_mock = os.environ.get("BRIDGE_MOCK", "").lower()
+    if env_mock in ("1", "true", "yes"):
+        MOCK = True
+    elif env_mock in ("0", "false", "no"):
+        MOCK = False
+    elif isinstance(cfg.get("mock"), bool):
+        MOCK = cfg["mock"]
+    else:
+        MOCK = not (DS_KEY or HA_URL)
+
+
+def load_prompt(name, default=""):
+    """Read a prompt markdown file from config/prompts/."""
+    try:
+        with open(os.path.join(PROMPT_DIR, name), encoding="utf-8") as f:
+            text = f.read().strip()
+        return text or default
+    except OSError:
+        return default
+
 
 WAKE = re.compile(r"^(小禾小禾|小禾|你好小禾)[,，\s]*")
 
@@ -249,9 +346,14 @@ def llm_tools():
 def llm_ask(text):
     ents = ha_entities()
     lines = [f"{e['entity_id']} | {e['name']} | {e['state']}{e['unit']}" for e in ents[:120]]
-    system = (
-        "你是家里的语音助手小禾，回答简短自然，控制在 30 字以内。"
-        "需要控制设备或查询状态时必须调用工具；entity_id 只能从下面的列表里选。\n"
+    system = load_prompt("Agent.md", DEFAULT_AGENT_MD)
+    user_profile = load_prompt("User.md")
+    if user_profile:
+        system += "\n\n# 用户信息\n" + user_profile
+    system += (
+        "\n\n# 工具与实体\n"
+        "回答简短自然，控制在 30 字以内。需要控制设备或查询状态时必须调用工具，"
+        "不要编造设备状态；entity_id 只能从下面的列表里选。\n"
         "实体列表（entity_id | 名称 | 当前值）:\n" + "\n".join(lines)
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": text}]
@@ -294,7 +396,121 @@ def answer(text):
         return "大脑开小差了，稍后再试。", None
 
 
+# ---------------------------------------------------------------- weather
+
+WEATHER_CODES = {
+    0: "晴", 1: "晴", 2: "多云", 3: "阴", 45: "雾", 48: "雾",
+    51: "小雨", 53: "小雨", 55: "小雨", 56: "冻雨", 57: "冻雨",
+    61: "小雨", 63: "中雨", 65: "大雨", 66: "冻雨", 67: "冻雨",
+    71: "小雪", 73: "中雪", 75: "大雪", 77: "雪", 80: "阵雨", 81: "阵雨", 82: "暴雨",
+    85: "阵雪", 86: "阵雪", 95: "雷阵雨", 96: "雷阵雨", 99: "雷阵雨",
+}
+_WIND_DIRS = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
+_weather_cache = {"key": None, "at": 0.0, "data": None}
+
+
+def _wind_level(kmh):
+    for limit, level in ((1, 0), (5, 1), (11, 2), (19, 3), (28, 4), (38, 5), (49, 6), (61, 7)):
+        if kmh < limit:
+            return level
+    return 8
+
+
+def _mock_weather(location):
+    return {
+        "ok": True,
+        "desc": "晴",
+        "temp": "24°C",
+        "place": f"{location} / 东南风 2 级",
+        "tomorrow": "明天 26° / 17°",
+        "humidity": "湿度 48%",
+    }
+
+
+def _fetch_weather(location):
+    q = urllib.parse.urlencode({"name": location, "count": 1, "language": "zh", "format": "json"})
+    with urllib.request.urlopen(
+        "https://geocoding-api.open-meteo.com/v1/search?" + q, timeout=6
+    ) as r:
+        geo = json.loads(r.read().decode())
+    results = geo.get("results") or []
+    if not results:
+        raise RuntimeError(f"unknown location: {location}")
+    g = results[0]
+    u = urllib.parse.urlencode(
+        {
+            "latitude": g["latitude"],
+            "longitude": g["longitude"],
+            "current": "temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m",
+            "daily": "temperature_2m_max,temperature_2m_min",
+            "timezone": "auto",
+            "forecast_days": 2,
+        }
+    )
+    with urllib.request.urlopen("https://api.open-meteo.com/v1/forecast?" + u, timeout=6) as r:
+        data = json.loads(r.read().decode())
+    cur = data.get("current") or {}
+    daily = data.get("daily") or {}
+    code = int(cur.get("weather_code", 0) or 0)
+    desc = WEATHER_CODES.get(code) or WEATHER_CODES.get(code - code % 10, "多云")
+    temp = round(float(cur.get("temperature_2m", 0) or 0))
+    humi = round(float(cur.get("relative_humidity_2m", 0) or 0))
+    ws = float(cur.get("wind_speed_10m", 0) or 0)
+    wd = float(cur.get("wind_direction_10m", 0) or 0) % 360
+    direction = _WIND_DIRS[int((wd + 22.5) // 45) % 8]
+    hi = daily.get("temperature_2m_max") or []
+    lo = daily.get("temperature_2m_min") or []
+    tomorrow = "明天 --° / --°"
+    if len(hi) > 1 and len(lo) > 1:
+        tomorrow = f"明天 {round(float(hi[1]))}° / {round(float(lo[1]))}°"
+    return {
+        "ok": True,
+        "desc": desc,
+        "temp": f"{temp}°C",
+        "place": f"{location} / {direction}风 {_wind_level(ws)} 级",
+        "tomorrow": tomorrow,
+        "humidity": f"湿度 {humi}%",
+    }
+
+
+def get_weather():
+    """Weather for the configured address; mock (or fallback) when offline."""
+    loc = (LOCATION or "").strip()
+    if not loc:
+        return {"ok": False, "error": "location not configured"}
+    if MOCK:
+        return _mock_weather(loc)
+    cached = _weather_cache
+    if cached["key"] == loc and time.time() - cached["at"] < 600:
+        return cached["data"]
+    try:
+        data = _fetch_weather(loc)
+    except Exception as e:  # noqa: BLE001 - keep the card alive on network errors
+        log(f"weather failed: {e}")
+        data = _mock_weather(loc)
+    _weather_cache.update(key=loc, at=time.time(), data=data)
+    return data
+
+
 # ---------------------------------------------------------------- asr
+
+
+MOCK_UTTERANCES = [
+    "小禾小禾，还有多久打印完",
+    "小禾小禾，帮我关掉客厅的灯",
+    "小禾小禾，关掉打印机的灯",
+]
+_utt_lock = threading.Lock()
+_utt_i = 0
+
+
+def mock_transcript():
+    """Rotating canned transcripts so the voice flow works without ASR."""
+    global _utt_i
+    with _utt_lock:
+        text = MOCK_UTTERANCES[_utt_i % len(MOCK_UTTERANCES)]
+        _utt_i += 1
+    return text
 
 
 def transcribe(audio, content_type="audio/wav"):
@@ -335,13 +551,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        reload_settings()
         if self.path == "/health":
-            self._json(200, {"ok": True, "mock": MOCK, "ha": bool(HA_URL),
+            self._json(200, {"ok": True, "mock": MOCK, "ha": bool(HA_URL), "llm": bool(DS_KEY),
+                             "asr": bool(ASR_URL), "location": LOCATION,
                              "entities": len(ha_entities()) if HA_URL else 0})
+        elif self.path == "/weather":
+            self._json(200, get_weather())
         else:
             self._json(404, {"error": "not found"})
 
     def do_POST(self):
+        reload_settings()
         n = int(self.headers.get("Content-Length", "0") or 0)
         raw = self.rfile.read(n) if n else b""
         try:
@@ -350,7 +571,12 @@ class Handler(BaseHTTPRequestHandler):
                 reply, action = answer(text)
                 self._json(200, {"reply": reply, "action": action})
             elif self.path == "/listen":
-                text = transcribe(raw, self.headers.get("Content-Type", "audio/wav"))
+                if MOCK:
+                    text = mock_transcript()
+                elif ASR_URL:
+                    text = transcribe(raw, self.headers.get("Content-Type", "audio/wav"))
+                else:
+                    raise RuntimeError("ASR not configured (set asr.url in the admin or enable mock)")
                 reply, action = answer(text)
                 self._json(200, {"text": text, "reply": reply, "action": action})
             else:
@@ -361,8 +587,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    log(f"listening on 0.0.0.0:{PORT}  mock={MOCK}  ha={HA_URL or '-'}  llm={'on' if DS_KEY else 'off'}"
-        f"  asr={'on' if ASR_URL else 'off'}")
+    reload_settings(force=True)
+    log(f"listening on 0.0.0.0:{PORT}  config={CONFIG_PATH}  mock={MOCK}  ha={HA_URL or '-'}"
+        f"  llm={'on' if DS_KEY else 'off'}  asr={'on' if ASR_URL else 'off'}  location={LOCATION}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 

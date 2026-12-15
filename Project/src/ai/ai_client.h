@@ -2,19 +2,29 @@
 #define AI_CLIENT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
-/* Tiny HTTP client for the ai bridge (PLAN: ask the bridge a question).
- * Runs the request on a worker thread; the answer is picked up from the
- * main loop with ai_client_poll(), so no lvgl call ever happens off-thread. */
+/* Tiny HTTP client for the ai bridge (LAN, one job queue at a time).
+ * Requests run on a worker thread; results are delivered from
+ * ai_client_poll() on the lvgl thread, so no lvgl call happens off-thread. */
 
-typedef void (*ai_client_cb_t)(bool ok, const char *reply);
+/* ok=false on network/HTTP failure; reply is the answer (or the raw JSON body
+ * for ai_client_weather); transcript is the recognized text for /listen. */
+typedef void (*ai_client_cb_t)(bool ok, const char *reply, const char *transcript);
 
+/* Bridge base url: config/ai.json "bridge" if set, else HOMECTL_BRIDGE. */
 const char *ai_client_url(void);
 
-/* Ask in the background. `cb` runs from ai_client_poll() (main thread). */
-void ai_client_ask(const char *text, ai_client_cb_t cb);
+bool ai_client_ask(const char *text, ai_client_cb_t cb);
+bool ai_client_listen(const void *wav, size_t len, ai_client_cb_t cb);
+bool ai_client_weather(ai_client_cb_t cb); /* cb.reply = raw /weather JSON */
+/* Drop a pending/delivered weather result (e.g. the AI page is being unloaded). */
+void ai_client_cancel_weather(void);
 
 /* Call once per ui tick / timer. */
 void ai_client_poll(void);
+
+/* Extract a JSON string value for `key` (handles \\" and \\n). */
+bool ai_json_string(const char *body, const char *key, char *out, size_t cap);
 
 #endif
