@@ -73,25 +73,27 @@ localhost），局域网设备直接访问。换端口：`PORT=10805 docker comp
 ```
 src/main.c                  解析参数，交给 app
 src/app/                    config（env/命令行）、app（主循环 + 组合根）、selftest
-src/hal/                    screen(帧缓冲+lvgl display)、input(触摸)、fs(路径)
-src/output/                 可选的屏幕输出：none / web/*（http+ws）
+src/hal/                    screen(帧缓冲+lvgl display)、input(触摸)、fs(路径 + 壁纸存取)
+src/output/                 可选的屏幕输出：none / web/*（http+ws + 管理接口）
+src/ai/                     助手服务层：ai_state（状态机）、ai_client（bridge 客户端）
 src/ui/core/                与页面无关的 UI 基建：
-  theme.{c,h}                 全部视觉参数 CFG（尺寸比例、颜色、字体）、lvgl 主题
-  widgets.{c,h}               label/row/col/button_ex/icon_button/bar/dot/panel/slider/switch
-  sheet.{c,h}                 模态弹窗（标题 + 内容 builder）
+  ui_params.h                 ★ 全部 UI 参数（尺寸比例/毛玻璃参数/圆角/间距/字体/颜色/动画）
+  theme.{c,h}                 把 ui_params.h 换算成 CFG 像素 token，安装 lvgl 主题
+  glass.{c,h}                 毛玻璃表面（层 2 显示层 / 层 3 控件层）
+  background.{c,h}            层 1：壁纸（解码缓存 + 压暗）与运行时重载
+  widgets.{c,h}               label/row/col/button_ex/icon_button/bar/dot/card/panel/slider/switch
+  sheet.{c,h}                 模态弹窗（毛玻璃面板）
   page.h                      ui_page_t 页面契约
   deck.{c,h}                  卡片堆叠、手势、底部整条、标题栏（标题 + 副标题 + 齿轮）
-  status_bar.{c,h}            顶部状态栏（时间 / wifi / 电量）
-  shell.{c,h}                 ui_shell_init：theme + deck + status bar
+  status_bar.{c,h}            顶部状态栏（时间 / wifi / 电量，毛玻璃）
+  shell.{c,h}                 ui_shell_init：theme + background + deck + status bar
   ui.h                        页面只需要 include 这一个
-src/ai/                     助手服务层（纯 C，不碰 lvgl）：
-  ai_state.{c,h}              待机/聆听/思考/说话 状态机 + 订阅回调
-  ai_client.{c,h}             bridge 的 HTTP 客户端（后台线程 + 主循环取结果）
 src/ui/pages/<name>/        每个页面一个独立组（一个 CMake 静态库目标）：
   image/                      智能家居 / 软路由 / 设置（图片占位页）
   printer/                    3D 打印机（控件绘制）：printer_page.c + printer_sheets.c
   ai/                         AI 助手：ai_page.c + ai_pet.c + ai_weather.c
 services/bridge/bridge.py   小禾 bridge（家里服务器，Python 标准库）
+web/index.html              网页投屏客户端；web/admin.html 管理后台（壁纸上传）
 ```
 
 依赖方向只能往下，不能回头：
@@ -109,6 +111,49 @@ main ─▶ app ─┬─▶ ui/pages/<name> ─▶ ui/core ─▶ lvgl
   画在同一位置，NULL 则不显示齿轮。
 - 谁有哪些页由 `src/app/app.c`（组合根）列出来，deck 只认 `ui_page_t`。
 - deck（卡片/手势/标题栏）和状态栏属于 core，页面不重复实现导航和 chrome。
+
+## UI 参数集中在 ui_params.h
+
+`src/ui/core/ui_params.h` 是唯一的参数文件：所有尺寸比例（`*_RATIO`）、百分比
+（`*_PCT`）、透明度（`*_OPA`）、模糊半径、动画时长、字体比例、配色、页面 token
+都在里面，用宏 + 英文注释。`theme.c` 在启动时把它们换算成当前屏幕的像素值 `CFG.*`，
+其余代码只读 `CFG.*`，不再出现裸数字。常用可调项：
+
+| 宏 | 作用 |
+|----|------|
+| `UI_PAD_RATIO` / `UI_GAP_RATIO` / `UI_RADIUS_RATIO` | 基础间距/圆角节奏（占 min(w,h)） |
+| `UI_DISPLAY_OPA` / `UI_DISPLAY_BLUR` | 层 2（状态栏、页面卡片）的玻璃染色透明度与背景模糊半径 |
+| `UI_WIDGET_OPA` / `UI_WIDGET_BLUR` | 层 3（卡片内控件）的玻璃参数 |
+| `UI_WALLPAPER_DIM_OPA` | 壁纸上的压暗遮罩 |
+| `UI_DECK_*` / `UI_SWIPE_RATIO` / `UI_DRAG_PAGE_FACTOR` | 卡片堆叠、动画时长、翻页阈值 |
+| `UI_FONT_*_RATIO` | 字体大小比例（占 min(w,h)） |
+| `UI_COLOR_*` | 调色板（背景/文字/强调/危险/玻璃色） |
+| `UI_PRINTER_*` / `UI_AI_*` | 各页面自己的布局 token |
+
+## 三层渲染（壁纸 / 显示 / 控件）
+
+```
+层 1  background.c   壁纸图片（lv_layer_bottom）+ 压暗遮罩，无毛玻璃
+层 2  状态栏 + 页面卡片   毛玻璃：背景模糊 + 半透明染色 + 1px 亮边 + 卡片投影
+层 3  卡片内控件          毛玻璃：更浅的染色 + 更小的模糊半径
+```
+
+- 每个玻璃表面用 lvgl 的 `blur_backdrop`（真实背景模糊）+ 半透明 `bg_opa` +
+  细节描边独立渲染：**两个玻璃卡片重叠时，上层再模糊/染色一次，效果自然叠加**，
+  拖动卡片时能看到透明度和模糊的层次。
+- 卡片从满屏缩成卡片视图时（deck 拖动）会关闭卡片自身的背景模糊（此时卡片在缩放
+  layer 里，模糊无意义且费时），回到满屏自动恢复。
+- 壁纸加载：启动/上传后把 jpg（tjpgd）或 png（lodepng）整张解码成 RGB888 缓存，
+  按 `LV_IMAGE_ALIGN_COVER` 铺满屏幕（不拉伸变形，超出裁掉）。
+
+## 壁纸与管理后台
+
+- 管理后台：`http://<本机IP>:10800/admin` —— 预览当前壁纸、选择 JPG/PNG 上传并立即
+  应用（PC 打开即可，不用重编译/重启）。
+- 接口：`GET /api/wallpaper` 取当前壁纸，`POST /api/wallpaper`（原始 jpg/png 字节，
+  ≤8MB）上传；写入 `assets/wallpaper-<n>.<ext>`（自动清理旧上传），并通知 UI 重载。
+- 默认壁纸 `assets/wallpaper.jpg`：北宋 王希孟《千里江山图》局部（公有领域，
+  Wikimedia Commons），可用后台替换。
 
 ## 网页投屏是可选项
 ## 网页投屏是可选项
@@ -272,4 +317,6 @@ docker run -d -p 10800:10800 homectl
 - 真机：把 `hal/screen.c` 换成 DRM/fbdev/SPI 屏驱动，`hal/input.c` 换成触摸驱动，
   `--display none` 就行，UI 不用动。
 - 页面图片运行时解码（方便迭代）；真机上建议预转 RGB565 二进制省 CPU 和内存。
-- 页面内容、HA/米家/打印机数据接入都还没做。
+- 页面内容、HA/米家/打印机数据接入都还没做（AI 页已接 bridge 演示链路）。
+- 毛玻璃是软件渲染：静态界面很省，但拖动大动画时 800x480 会吃满一个核（x86 仿真
+  数据；真机 ARM 会更慢，必要时把 `UI_DISPLAY_BLUR` / `UI_WIDGET_BLUR` 调小或关掉）。

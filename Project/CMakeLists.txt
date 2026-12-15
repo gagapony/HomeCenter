@@ -32,6 +32,8 @@ target_link_libraries(hal_core PUBLIC lvgl m pthread)
 
 add_library(ui_core STATIC
   src/ui/core/theme.c
+  src/ui/core/glass.c
+  src/ui/core/background.c
   src/ui/core/widgets.c
   src/ui/core/sheet.c
   src/ui/core/shell.c

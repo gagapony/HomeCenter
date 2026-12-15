@@ -33,9 +33,9 @@ void ai_weather_build(lv_obj_t *parent, int gap, int pad)
     lv_obj_set_width(card, lv_pct(100));
     lv_obj_set_flex_grow(card, 1);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(card, gap / 2, 0);
+    lv_obj_set_style_pad_row(card, CFG.gap_sm, 0);
 
-    lv_obj_t *r1 = ui_row(card, gap / 2);
+    lv_obj_t *r1 = ui_row(card, CFG.gap_sm);
     ui_label(r1, "晴", CFG.font_title, CFG.warning);
     ui_label(r1, "24°C", CFG.font_num, CFG.text);
     lv_obj_t *sp = ui_label(r1, "", CFG.font_small, CFG.text_dim);
@@ -43,7 +43,7 @@ void ai_weather_build(lv_obj_t *parent, int gap, int pad)
     lv_obj_t *place = ui_label(r1, "杭州 / 东南风 2 级", CFG.font_small, CFG.text_dim);
     lv_label_set_long_mode(place, LV_LABEL_LONG_MODE_DOTS);
 
-    lv_obj_t *r2 = ui_row(card, gap / 2);
+    lv_obj_t *r2 = ui_row(card, CFG.gap_sm);
     ui_label(r2, "明天 26° / 17°", CFG.font_small, CFG.text_dim);
     lv_obj_t *sp2 = ui_label(r2, "", CFG.font_small, CFG.text_dim);
     lv_obj_set_flex_grow(sp2, 1);
@@ -56,9 +56,9 @@ void ai_clock_build(lv_obj_t *parent, int gap, int pad)
     lv_obj_set_width(card, lv_pct(100));
     lv_obj_set_flex_grow(card, 1);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(card, gap / 4, 0);
+    lv_obj_set_style_pad_row(card, CFG.gap_xs, 0);
 
-    lv_obj_t *r = ui_row(card, gap / 2);
+    lv_obj_t *r = ui_row(card, CFG.gap_sm);
     lbl_clock = ui_label(r, "--:--", CFG.font_big, CFG.text);
     lv_obj_t *sp = ui_label(r, "", CFG.font_small, CFG.text_dim);
     lv_obj_set_flex_grow(sp, 1);

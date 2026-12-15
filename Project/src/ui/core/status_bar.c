@@ -3,7 +3,9 @@
 #include <stdio.h>
 #include <time.h>
 
+#include "ui/core/glass.h"
 #include "ui/core/ui.h"
+#include "ui/core/ui_params.h"
 
 static lv_obj_t *lbl_time, *lbl_wifi, *lbl_charge, *lbl_batt, *lbl_pct;
 
@@ -60,12 +62,12 @@ void status_bar_set_wifi(bool connected)
 void status_bar_build(void)
 {
     lv_obj_t *bar = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(bar);
     lv_obj_set_size(bar, CFG.w, CFG.bar_h);
     lv_obj_set_pos(bar, 0, 0);
-    lv_obj_set_style_bg_color(bar, CFG.bg, 0);
-    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(bar, 0, 0);
-    lv_obj_set_style_radius(bar, 0, 0);
+    ui_glass_surface(bar, UI_GLASS_DISPLAY, 0);
+    lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(bar, UI_BAR_BORDER_W, 0);
     lv_obj_set_style_pad_hor(bar, CFG.pad, 0);
     lv_obj_set_style_pad_ver(bar, 0, 0);
     lv_obj_set_scrollable(bar, false);
@@ -75,7 +77,7 @@ void status_bar_build(void)
 
     lbl_time = ui_label(bar, "--:--", CFG.font_small, CFG.text);
 
-    lv_obj_t *right = mini_row(bar, CFG.gap / 2);
+    lv_obj_t *right = mini_row(bar, CFG.gap_sm);
     lbl_wifi = ui_label(right, LV_SYMBOL_WIFI, CFG.font_small, CFG.text);
     lbl_charge = ui_label(right, LV_SYMBOL_CHARGE, CFG.font_small, CFG.warning);
     lbl_batt = ui_label(right, LV_SYMBOL_BATTERY_3, CFG.font_small, CFG.text);

@@ -10,6 +10,7 @@
 #include "ai/ai_client.h"
 #include "ai/ai_state.h"
 #include "ui/core/ui.h"
+#include "ui/core/ui_params.h"
 #include "ui/pages/ai/ai_pet.h"
 #include "ui/pages/ai/ai_weather.h"
 
@@ -84,8 +85,8 @@ static void on_bridge(bool ok, const char *reply)
                            ? reply
                            : "（桥接未连接）示例：已完成 42%，还需 3 小时 12 分钟。";
     ai_reply(text);
-    F.speak_ticks = 20 + (int)strlen(text) / 2;
-    if (F.speak_ticks > 80) F.speak_ticks = 80;
+    F.speak_ticks = UI_AI_SPEAK_BASE_TICKS + (int)strlen(text) / UI_AI_SPEAK_PER_CHAR;
+    if (F.speak_ticks > UI_AI_SPEAK_MAX_TICKS) F.speak_ticks = UI_AI_SPEAK_MAX_TICKS;
 }
 
 static void flow_tick(lv_timer_t *t)
@@ -93,13 +94,13 @@ static void flow_tick(lv_timer_t *t)
     (void)t;
     ai_client_poll();
     F.ticks++;
-    if (F.phase == PH_LISTEN && F.ticks >= 12) { /* simulated VAD: 1.2s of speech */
+    if (F.phase == PH_LISTEN && F.ticks >= UI_AI_LISTEN_TICKS) { /* simulated VAD: 1.2s of speech */
         ai_set_transcript(F.q);
         ai_listen_end();
         F.phase = PH_WAIT;
         F.ticks = 0;
         ai_client_ask(F.q, on_bridge);
-    } else if (F.phase == PH_WAIT && F.ticks >= 60) { /* safety net if the http call hangs */
+    } else if (F.phase == PH_WAIT && F.ticks >= UI_AI_WAIT_TICKS) { /* safety net if the http call hangs */
         on_bridge(false, "");
     } else if (F.phase == PH_SPEAK && F.ticks >= F.speak_ticks) {
         ai_speak_end();
@@ -140,7 +141,7 @@ static void settings(const ui_page_t *page)
 static void build(lv_obj_t *parent)
 {
     const int gap = CFG.gap;
-    const int pad = CFG.pad * 2 / 3;
+    const int pad = CFG.pad_sm;
 
     lv_obj_t *row = ui_row(parent, gap);
     lv_obj_set_flex_grow(row, 1);
@@ -155,12 +156,12 @@ static void build(lv_obj_t *parent)
 
     /* right: pet + speech bubble */
     lv_obj_t *right = ui_card(row, pad);
-    lv_obj_set_width(right, lv_pct(36));
+    lv_obj_set_width(right, lv_pct(CFG.ai_pet_col_pct));
     lv_obj_set_height(right, lv_pct(100));
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(right, gap / 2, 0);
+    lv_obj_set_style_pad_row(right, CFG.gap_sm, 0);
 
     lv_obj_t *pet_slot = lv_obj_create(right);
     lv_obj_set_width(pet_slot, lv_pct(100));
@@ -180,15 +181,14 @@ static void build(lv_obj_t *parent)
     lv_label_set_long_mode(lbl_bubble, LV_LABEL_LONG_MODE_WRAP);
 
     /* bottom: wake-word bar */
-    lv_obj_t *bar = ui_card(parent, pad / 2);
+    lv_obj_t *bar = ui_card(parent, CFG.pad_xs);
     lv_obj_set_width(bar, lv_pct(100));
-    lv_obj_set_height(bar, CFG.h * 10 / 100);
+    lv_obj_set_height(bar, CFG.ai_voice_bar_h);
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(bar, gap / 2, 0);
+    lv_obj_set_style_pad_column(bar, CFG.gap_sm, 0);
 
-    int ds = CFG.h * 2 / 100;
-    dot = ui_dot(bar, CFG.accent2, ds < 8 ? 8 : ds);
+    dot = ui_dot(bar, CFG.accent2, CFG.ai_state_dot);
     lbl_status = ui_label(bar, "", CFG.font, CFG.text);
     lv_obj_set_flex_grow(lbl_status, 1);
     lv_label_set_long_mode(lbl_status, LV_LABEL_LONG_MODE_DOTS);

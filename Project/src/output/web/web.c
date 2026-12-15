@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "hal/fs.h"
 #include "hal/input.h"
 #include "hal/screen.h"
 #include "output/output.h"
@@ -200,6 +201,72 @@ static void add_viewer(int fd)
     pthread_mutex_unlock(&W.mu);
 }
 
+/* GET /api/wallpaper -> the wallpaper currently in use */
+static void serve_current_wallpaper(int fd)
+{
+    char file[600];
+    if (!fs_wallpaper_latest(file, sizeof(file))) {
+        static const char *const fb[] = {"assets/wallpaper.jpg", "assets/wallpaper.png"};
+        file[0] = '\0';
+        for (unsigned i = 0; i < 2; i++)
+            if (fs_exists(fb[i])) snprintf(file, sizeof(file), "%s", fb[i]);
+    }
+    if (!file[0]) {
+        http_send_error(fd, 404, "No Wallpaper");
+        return;
+    }
+    http_serve_path(fd, file);
+}
+
+/* POST /api/wallpaper (raw jpeg/png body) -> store + ask the ui to reload */
+static bool handle_wallpaper_upload(int fd, const char *req)
+{
+    const size_t max = (size_t)(W.cfg.upload_max_bytes > 0 ? W.cfg.upload_max_bytes : 8 * 1024 * 1024);
+    size_t len = http_content_length(req);
+    if (len == 0) {
+        http_send_error(fd, 400, "Empty Body");
+        return true;
+    }
+    if (len > max) {
+        http_send_error(fd, 413, "Too Large");
+        return true;
+    }
+    uint8_t *buf = malloc(len);
+    if (!buf) {
+        http_send_error(fd, 500, "Out Of Memory");
+        return true;
+    }
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = recv(fd, buf + got, len - got, 0);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    const char *ext = NULL;
+    if (got == len) {
+        if (len > 3 && buf[0] == 0xFF && buf[1] == 0xD8 && buf[2] == 0xFF) ext = "jpg";
+        else if (len > 8 && !memcmp(buf, "\x89PNG\r\n\x1a\n", 8)) ext = "png";
+    }
+    char out[600] = "";
+    bool ok = ext && fs_wallpaper_store(buf, len, ext, out, sizeof(out));
+    free(buf);
+    if (!ok) {
+        http_send_error(fd, 415, "Expected JPEG or PNG");
+        return true;
+    }
+    if (W.cfg.on_assets_changed) W.cfg.on_assets_changed();
+    char body[256];
+    int n = snprintf(body, sizeof(body), "{\"ok\":true,\"bytes\":%zu}", got);
+    char hdr[256];
+    int m = snprintf(hdr, sizeof(hdr),
+                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                     "Content-Length: %d\r\nConnection: close\r\n\r\n",
+                     n);
+    send(fd, hdr, (size_t)m, MSG_NOSIGNAL);
+    send(fd, body, (size_t)n, MSG_NOSIGNAL);
+    return true;
+}
+
 static void handle_connection(int fd)
 {
     struct timeval tv = {1, 0};
@@ -212,17 +279,35 @@ static void handle_connection(int fd)
         return;
     }
     char method[8] = {0}, path[512] = {0};
-    if (!http_method_path(req, method, sizeof(method), path, sizeof(path)) ||
-        strcmp(method, "GET") != 0) {
-        http_send_error(fd, 405, "Method Not Allowed");
+    if (!http_method_path(req, method, sizeof(method), path, sizeof(path))) {
+        http_send_error(fd, 400, "Bad Request");
         close(fd);
         return;
     }
+    bool is_get = !strcmp(method, "GET");
+    bool is_post = !strcmp(method, "POST");
     if (!strcmp(path, "/ws")) {
-        if (ws_accept(fd, req) == 0) {
+        if (is_get && ws_accept(fd, req) == 0) {
             add_viewer(fd); /* fd now belongs to the websocket */
             return;
         }
+        close(fd);
+        return;
+    }
+    if (!strcmp(path, "/api/wallpaper")) {
+        if (is_post) {
+            handle_wallpaper_upload(fd, req);
+            close(fd);
+            return;
+        }
+        if (is_get) {
+            serve_current_wallpaper(fd);
+            close(fd);
+            return;
+        }
+    }
+    if (!is_get) {
+        http_send_error(fd, 405, "Method Not Allowed");
         close(fd);
         return;
     }

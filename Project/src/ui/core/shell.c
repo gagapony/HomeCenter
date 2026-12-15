@@ -1,8 +1,11 @@
 #include "ui/core/ui.h"
 
+#include "ui/core/background.h"
+
 void ui_shell_init(int w, int h, const ui_page_t *const *pages, int n_pages)
 {
     theme_init(w, h);
-    ui_deck_init(pages, n_pages);
-    status_bar_build();
+    background_init(); /* layer 1: wallpaper */
+    ui_deck_init(pages, n_pages); /* layer 2: page cards */
+    status_bar_build();           /* layer 2: status bar */
 }

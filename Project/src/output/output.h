@@ -14,6 +14,10 @@ typedef struct {
     int w, h;
     int port;         /* 0 = disabled */
     const char *root; /* static files dir (web) */
+    /* called after the admin api replaced an asset (e.g. wallpaper upload);
+     * must be safe to call from the output's thread */
+    void (*on_assets_changed)(void);
+    int upload_max_bytes; /* admin upload limit, 0 = output default */
 } output_cfg_t;
 
 /* "none" is always available. "web" only when built with HOMECTL_WITH_WEB.

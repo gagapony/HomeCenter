@@ -146,7 +146,8 @@ static void *worker(void *arg)
     }
 
     pthread_mutex_lock(&mu);
-    snprintf(pending_reply, sizeof(pending_reply), "%s", ok ? reply : "");
+    snprintf(pending_reply, sizeof(pending_reply), "%.*s", (int)sizeof(pending_reply) - 1,
+             ok ? reply : "");
     pending_ok = ok;
     pending_done = true;
     busy = false;

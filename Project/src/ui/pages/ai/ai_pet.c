@@ -1,6 +1,7 @@
 #include "ui/pages/ai/ai_pet.h"
 
 #include "ui/core/ui.h"
+#include "ui/core/ui_params.h"
 
 static struct {
     lv_obj_t *eyes[2];
@@ -15,33 +16,35 @@ static void pet_tick(lv_timer_t *t)
 {
     (void)t;
     pet.tick++;
-    int blink = (pet.state == AI_IDLE) && (pet.tick % 24 == 0 || pet.tick % 24 == 1);
+    int blink = (pet.state == AI_IDLE) &&
+                (pet.tick % UI_AI_PET_BLINK_TICKS == 0 || pet.tick % UI_AI_PET_BLINK_TICKS == 1);
     int eye_h = pet.eye_h;
-    int mouth_h = 4;
+    int mouth_h = UI_AI_PET_FACE_H_MIN;
 
     switch (pet.state) {
     case AI_LISTENING: /* ears/eyes wide, small "o" mouth */
-        eye_h = pet.eye_h + 3;
-        mouth_h = 7;
+        eye_h = pet.eye_h + UI_AI_PET_EYE_GROW_PX;
+        mouth_h = UI_AI_PET_FACE_H_MIN + 3;
         break;
     case AI_THINKING: /* eyes narrowed, mouth a short line */
-        eye_h = pet.eye_h - 3;
-        mouth_h = 3;
+        eye_h = pet.eye_h > UI_AI_PET_EYE_SHRINK_PX ? pet.eye_h - UI_AI_PET_EYE_SHRINK_PX : 2;
+        mouth_h = UI_AI_PET_FACE_H_MIN - 1;
         break;
     case AI_SPEAKING: /* mouth opens and closes */
-        mouth_h = 4 + (pet.tick % 4) * 4;
+        mouth_h = UI_AI_PET_FACE_H_MIN + (pet.tick % UI_AI_PET_MOUTH_STEPS) * UI_AI_PET_MOUTH_STEP_PX;
         break;
     case AI_IDLE:
     default:
-        if (blink) eye_h = 2;
+        if (blink) eye_h = UI_AI_PET_EYE_BLINK_PX;
         break;
     }
     for (int i = 0; i < 2; i++) {
         lv_obj_set_height(pet.eyes[i], eye_h);
-        lv_obj_align(pet.eyes[i], LV_ALIGN_CENTER, i == 0 ? -pet.eye_w : pet.eye_w, -pet.eye_h);
+        lv_obj_align(pet.eyes[i], LV_ALIGN_CENTER, i == 0 ? -CFG.pet_eye_dx : CFG.pet_eye_dx,
+                     -CFG.pet_eye_dy);
     }
     lv_obj_set_height(pet.mouth, mouth_h);
-    lv_obj_align(pet.mouth, LV_ALIGN_CENTER, 0, pet.eye_h + 6);
+    lv_obj_align(pet.mouth, LV_ALIGN_CENTER, 0, CFG.pet_mouth_y);
 }
 
 void ai_pet_set_state(ai_state_t st)
@@ -53,14 +56,13 @@ void ai_pet_set_state(ai_state_t st)
 
 void ai_pet_build(lv_obj_t *parent, lv_event_cb_t on_tap, void *user_data)
 {
-    int m = CFG.w < CFG.h ? CFG.w : CFG.h;
-    int size = m * 30 / 100; /* head diameter */
-    pet.eye_w = size / 5;
-    pet.eye_h = size / 7;
+    int size = CFG.pet_head;
+    pet.eye_w = CFG.pet_eye_w;
+    pet.eye_h = CFG.pet_eye_h;
     pet.state = AI_IDLE;
 
     lv_obj_t *box = lv_obj_create(parent);
-    lv_obj_set_size(box, size + size / 2, size + size / 2);
+    lv_obj_set_size(box, CFG.pet_box, CFG.pet_box);
     lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(box, 0, 0);
     lv_obj_set_style_pad_all(box, 0, 0);
@@ -79,20 +81,20 @@ void ai_pet_build(lv_obj_t *parent, lv_event_cb_t on_tap, void *user_data)
     lv_obj_set_style_pad_all(head, 0, 0);
     lv_obj_set_scrollable(head, false);
     lv_obj_set_clickable(head, false);
-    lv_obj_align(head, LV_ALIGN_CENTER, 0, size / 8);
+    lv_obj_align(head, LV_ALIGN_CENTER, 0, size / UI_AI_PET_HEAD_Y_DIV);
 
     /* antenna */
     lv_obj_t *ant = lv_obj_create(box);
-    lv_obj_set_size(ant, 2, size / 4);
+    lv_obj_set_size(ant, CFG.pet_ant_w, CFG.pet_ant_len);
     lv_obj_set_style_bg_color(ant, CFG.accent, 0);
     lv_obj_set_style_bg_opa(ant, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(ant, 0, 0);
     lv_obj_set_style_radius(ant, 1, 0);
     lv_obj_set_style_pad_all(ant, 0, 0);
     lv_obj_set_clickable(ant, false);
-    lv_obj_align(ant, LV_ALIGN_CENTER, 0, -size / 2 + size / 4);
+    lv_obj_align(ant, LV_ALIGN_CENTER, 0, -size / 2 + CFG.pet_ant_len);
     lv_obj_t *ant_dot = lv_obj_create(box);
-    lv_obj_set_size(ant_dot, size / 8, size / 8);
+    lv_obj_set_size(ant_dot, CFG.pet_ant_dot, CFG.pet_ant_dot);
     lv_obj_set_style_radius(ant_dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(ant_dot, CFG.accent2, 0);
     lv_obj_set_style_bg_opa(ant_dot, LV_OPA_COVER, 0);
@@ -111,20 +113,21 @@ void ai_pet_build(lv_obj_t *parent, lv_event_cb_t on_tap, void *user_data)
         lv_obj_set_style_radius(eye, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_pad_all(eye, 0, 0);
         lv_obj_set_clickable(eye, false);
-        lv_obj_align(eye, LV_ALIGN_CENTER, i == 0 ? -pet.eye_w : pet.eye_w, -pet.eye_h);
+        lv_obj_align(eye, LV_ALIGN_CENTER, i == 0 ? -CFG.pet_eye_dx : CFG.pet_eye_dx,
+                     -CFG.pet_eye_dy);
         pet.eyes[i] = eye;
     }
 
     /* mouth */
     pet.mouth = lv_obj_create(head);
-    lv_obj_set_size(pet.mouth, size / 4, 4);
+    lv_obj_set_size(pet.mouth, CFG.pet_mouth_w, UI_AI_PET_FACE_H_MIN);
     lv_obj_set_style_bg_color(pet.mouth, CFG.text, 0);
     lv_obj_set_style_bg_opa(pet.mouth, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(pet.mouth, 0, 0);
     lv_obj_set_style_radius(pet.mouth, 4, 0);
     lv_obj_set_style_pad_all(pet.mouth, 0, 0);
     lv_obj_set_clickable(pet.mouth, false);
-    lv_obj_align(pet.mouth, LV_ALIGN_CENTER, 0, pet.eye_h + 6);
+    lv_obj_align(pet.mouth, LV_ALIGN_CENTER, 0, CFG.pet_mouth_y);
 
-    pet.timer = lv_timer_create(pet_tick, 160, NULL);
+    pet.timer = lv_timer_create(pet_tick, UI_AI_PET_TICK_MS, NULL);
 }

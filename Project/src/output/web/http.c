@@ -43,13 +43,20 @@ bool http_read_request(int fd, char *buf, size_t cap)
 {
     size_t n = 0;
     while (n < cap - 1) {
-        ssize_t r = recv(fd, buf + n, cap - 1 - n, 0);
+        ssize_t r = recv(fd, buf + n, 1, 0); /* 1 byte: body must stay in the socket */
         if (r <= 0) return false;
         n += (size_t)r;
         buf[n] = '\0';
-        if (strstr(buf, "\r\n\r\n")) return true;
+        if (n >= 4 && !memcmp(buf + n - 4, "\r\n\r\n", 4)) return true;
     }
     return false;
+}
+
+size_t http_content_length(const char *req)
+{
+    const char *p = strstr(req, "Content-Length:");
+    if (!p) p = strstr(req, "content-length:");
+    return p ? (size_t)strtoul(p + 15, NULL, 10) : 0;
 }
 
 bool http_method_path(const char *req, char *method, size_t mcap, char *path, size_t pcap)
@@ -84,14 +91,18 @@ void http_serve_file(int fd, const char *root, const char *path)
 {
     if (!path || path[0] != '/') path = "/index.html";
     if (!strcmp(path, "/")) path = "/index.html";
+    if (!strcmp(path, "/admin")) path = "/admin.html";
     if (strstr(path, "..")) {
         http_send_error(fd, 403, "Forbidden");
         return;
     }
-
     char full[1024];
     snprintf(full, sizeof(full), "%s%s", root ? root : "web", path);
+    http_serve_path(fd, full);
+}
 
+void http_serve_path(int fd, const char *full)
+{
     int f = open(full, O_RDONLY);
     if (f < 0) {
         http_send_error(fd, 404, "Not Found");

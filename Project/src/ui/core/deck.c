@@ -8,7 +8,9 @@
 #include "ui/core/deck.h"
 
 #include "hal/fs.h"
+#include "ui/core/glass.h"
 #include "ui/core/ui.h"
+#include "ui/core/ui_params.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -29,6 +31,7 @@ static float zoom;      /* 0 = focused page fullscreen, 1 = deck view */
 static int32_t zoom_val;
 
 static bool press_active, dragging, blocked, scrub;
+static bool card_blur_on = true;
 static lv_point_t start;
 static float base;
 
@@ -72,7 +75,7 @@ static void layout(void)
         float opa = k <= 0.5f ? deck_opa : deck_opa * zoom * zoom;
         lv_obj_set_style_opa(cards[i], (lv_opa_t)opa, 0);
         lv_obj_set_style_radius(cards[i], (int)(CFG.radius * zoom), 0);
-        lv_obj_set_style_shadow_width(cards[i], (int)(CFG.pad * zoom), 0);
+        ui_glass_shadow(cards[i], (int)(CFG.card_shadow_w * zoom));
 
         lv_obj_set_hidden(cards[i], ad[i] > 1.75f || (zoom < 0.05f && ad[i] > 0.01f));
     }
@@ -233,27 +236,21 @@ void ui_deck_init(const ui_page_t *const *pages, int n_pages)
         /* one page = one card filling the area below the status bar, scaled
          * down only while dragging */
         lv_obj_t *c = lv_obj_create(lv_screen_active());
+        lv_obj_remove_style_all(c);
         lv_obj_set_size(c, CFG.w, CFG.h - CFG.bar_h);
-        lv_obj_set_style_bg_color(c, CFG.card_bg, 0);
-        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(c, CFG.panel_bg, 0);
-        lv_obj_set_style_border_width(c, 1, 0);
+        ui_glass_surface(c, UI_GLASS_DISPLAY, 0); /* translucent + blurred backdrop */
+        ui_glass_shadow(c, 0);
         lv_obj_set_style_pad_all(c, CFG.pad, 0);
         lv_obj_set_style_pad_row(c, CFG.gap, 0);
-        lv_obj_set_style_shadow_color(c, lv_color_black(), 0);
-        lv_obj_set_style_shadow_opa(c, LV_OPA_40, 0);
-        lv_obj_set_style_shadow_offset_y(c, CFG.pad / 3, 0);
         lv_obj_set_style_transform_pivot_x(c, CFG.w / 2, 0);
         lv_obj_set_style_transform_pivot_y(c, (CFG.h - CFG.bar_h) / 2, 0);
         lv_obj_set_scrollable(c, false);
         lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
 
         lv_obj_t *head = lv_obj_create(c);
+        lv_obj_remove_style_all(head);
         lv_obj_set_width(head, lv_pct(100));
         lv_obj_set_height(head, LV_SIZE_CONTENT);
-        lv_obj_set_style_bg_opa(head, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(head, 0, 0);
-        lv_obj_set_style_pad_all(head, 0, 0);
         lv_obj_set_scrollable(head, false);
         lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
         lv_obj_set_style_pad_column(head, CFG.gap, 0);
@@ -268,17 +265,14 @@ void ui_deck_init(const ui_page_t *const *pages, int n_pages)
         lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_RIGHT, 0);
         if (p->settings) {
             /* every page gets its settings in the same place: header, right end */
-            int gs = (int)(CFG.h * 0.075f);
-            if (gs < 28) gs = 28;
-            ui_button_ex(head, LV_SYMBOL_SETTINGS, UI_BTN_SUBTLE, gs, gs, page_open_settings, (void *)p);
+            ui_button_ex(head, LV_SYMBOL_SETTINGS, UI_BTN_SUBTLE, CFG.gear_sz, CFG.gear_sz,
+                         page_open_settings, (void *)p);
         }
 
         lv_obj_t *body = lv_obj_create(c);
+        lv_obj_remove_style_all(body);
         lv_obj_set_width(body, lv_pct(100));
         lv_obj_set_flex_grow(body, 1);
-        lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(body, 0, 0);
-        lv_obj_set_style_pad_all(body, 0, 0);
         lv_obj_set_style_pad_row(body, CFG.gap, 0);
         lv_obj_set_scrollable(body, false);
         lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
@@ -303,6 +297,22 @@ void ui_deck_init(const ui_page_t *const *pages, int n_pages)
         cards[i] = c;
     }
 
+    /* Backdrop blur is only meaningful for the fullscreen page cards; while the
+     * deck is shrunk they live in scaled layers and the blur would only cost
+     * time. Toggle it once per state change instead of every frame. */
+    bool want_blur = zoom < 0.02f;
+    if (want_blur != card_blur_on) {
+        card_blur_on = want_blur;
+        for (int i = 0; i < count; i++) {
+            if (want_blur) {
+                ui_glass_surface(cards[i], UI_GLASS_DISPLAY, (int)(CFG.radius * zoom));
+            } else {
+                lv_obj_set_style_blur_backdrop(cards[i], false, 0);
+                lv_obj_set_style_blur_radius(cards[i], 0, 0);
+            }
+        }
+    }
+
     /* fixed stacking order: a page with a higher index is always on top of its
      * left neighbour. It never changes while dragging, so the overlap between
      * two pages cannot flip sides in the middle of a swipe. */
@@ -310,23 +320,22 @@ void ui_deck_init(const ui_page_t *const *pages, int n_pages)
 
     /* page strip: hidden until a drag starts */
     strip = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(strip);
     lv_obj_set_size(strip, CFG.strip_w, CFG.strip_h);
     lv_obj_set_pos(strip, CFG.strip_x, CFG.strip_y);
     lv_obj_set_style_bg_color(strip, CFG.text, 0);
-    lv_obj_set_style_bg_opa(strip, LV_OPA_20, 0);
-    lv_obj_set_style_border_width(strip, 0, 0);
+    lv_obj_set_style_bg_opa(strip, CFG.btn_opa_subtle, 0);
     lv_obj_set_style_radius(strip, CFG.strip_h / 2, 0);
-    lv_obj_set_style_pad_all(strip, 0, 0);
     lv_obj_set_scrollable(strip, false);
     lv_obj_set_clickable(strip, false);
 
     thumb = lv_obj_create(strip);
-    int tw = CFG.strip_w / (count * 2);
-    if (tw < 24) tw = 24;
-    lv_obj_set_size(thumb, tw, CFG.strip_h * 2);
+    lv_obj_remove_style_all(thumb);
+    int tw = CFG.strip_w / (count * UI_STRIP_THUMB_DIV);
+    if (tw < UI_STRIP_THUMB_MIN) tw = UI_STRIP_THUMB_MIN;
+    lv_obj_set_size(thumb, tw, CFG.strip_h * UI_STRIP_THUMB_DIV);
     lv_obj_set_style_bg_color(thumb, CFG.accent, 0);
-    lv_obj_set_style_bg_opa(thumb, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(thumb, 0, 0);
+    lv_obj_set_style_bg_opa(thumb, CFG.btn_opa_filled, 0);
     lv_obj_set_style_radius(thumb, CFG.strip_h, 0);
     lv_obj_set_scrollable(thumb, false);
     lv_obj_set_clickable(thumb, false);

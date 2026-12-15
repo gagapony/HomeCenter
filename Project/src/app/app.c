@@ -15,6 +15,7 @@
 #include "hal/screen.h"
 #include "lvgl.h"
 #include "output/output.h"
+#include "ui/core/background.h"
 #include "ui/core/ui.h"
 #include "ai/ai_state.h"
 #include "ui/pages/ai/ai_page.h"
@@ -70,8 +71,12 @@ int app_run(const app_config_t *cfg)
     ui_shell_init(cfg->w, cfg->h, pages, (int)(sizeof(pages) / sizeof(pages[0])));
     ui_deck_set_indev(indev);
 
-    output_cfg_t oc = {
-        .w = cfg->w, .h = cfg->h, .port = cfg->output_port, .root = cfg->output_root};
+    output_cfg_t oc = {.w = cfg->w,
+                       .h = cfg->h,
+                       .port = cfg->output_port,
+                       .root = cfg->output_root,
+                       .on_assets_changed = background_request_reload,
+                       .upload_max_bytes = CFG.upload_max_bytes};
     output = output_create(cfg->display, &oc);
     if (!output) {
         fprintf(stderr, "unknown display output '%s' (available: %s)\n",

@@ -43,7 +43,7 @@ static void speed_cb(lv_event_t *e)
 
 static void control_build(lv_obj_t *parent)
 {
-    const int btn_h = CFG.h * 11 / 100;
+    const int btn_h = CFG.pr_control_btn_h;
     PR.sheet_status = NULL;
     for (int i = 0; i < 4; i++) PR.spd_btn[i] = NULL;
 

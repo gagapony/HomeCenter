@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HomeCtl 后台</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 24px; background: #0e1116; color: #e6edf3;
+         font: 14px/1.6 system-ui, -apple-system, "PingFang SC", sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #8b98a9; margin-bottom: 20px; }
+  .card { background: #1a2029; border: 1px solid #2c3644; border-radius: 14px;
+          padding: 16px; margin-bottom: 16px; }
+  h2 { font-size: 15px; margin: 0 0 12px; color: #e6edf3; }
+  img#cur { width: 100%; border-radius: 10px; display: block; background: #000; }
+  .row { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+  button { background: #3b82f6; color: #fff; border: 0; border-radius: 9px;
+           padding: 9px 16px; font-size: 14px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=file] { color: #e6edf3; }
+  #stat { color: #8b98a9; }
+  a { color: #7fb0ff; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>HomeCtl 后台</h1>
+  <div class="sub">PC 访问本机地址 + 端口即可管理屏幕。屏幕投屏：<a href="/" target="_blank">/</a></div>
+
+  <div class="card">
+    <h2>最底层壁纸</h2>
+    <img id="cur" alt="当前壁纸">
+    <div class="row">
+      <input id="file" type="file" accept="image/jpeg,image/png">
+      <button id="up">上传并应用</button>
+      <span id="stat"></span>
+    </div>
+  </div>
+</div>
+<script>
+  const img = document.getElementById('cur');
+  const stat = document.getElementById('stat');
+  const up = document.getElementById('up');
+  function refresh() {
+    img.src = '/api/wallpaper?t=' + Date.now();
+  }
+  img.onerror = () => { stat.textContent = '当前没有壁纸文件'; };
+  up.onclick = async () => {
+    const f = document.getElementById('file').files[0];
+    if (!f) { stat.textContent = '先选一张 JPG/PNG 图片'; return; }
+    up.disabled = true;
+    stat.textContent = '上传中…';
+    try {
+      const r = await fetch('/api/wallpaper', { method: 'POST', body: f });
+      if (!r.ok) throw new Error(await r.text());
+      const j = await r.json();
+      stat.textContent = '已应用（' + Math.round(j.bytes / 1024) + ' KB）';
+      refresh();
+    } catch (e) {
+      stat.textContent = '失败：' + e.message;
+    } finally {
+      up.disabled = false;
+    }
+  };
+  refresh();
+</script>
+</body>
+</html>

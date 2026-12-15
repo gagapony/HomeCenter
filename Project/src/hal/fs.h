@@ -18,6 +18,13 @@ const char *fs_bridge_url(void);
 
 bool fs_exists(const char *path);
 
+/* newest uploaded wallpaper (assets/wallpaper-N.(jpg|png)), or false */
+bool fs_wallpaper_latest(char *out, size_t cap);
+
+/* stores an uploaded wallpaper as the new newest one, dropping older uploads.
+ * `ext` is "jpg" or "png". Returns the file path in `out`. */
+bool fs_wallpaper_store(const void *data, size_t len, const char *ext, char *out, size_t cap);
+
 /* Prefixes lvgl's stdio driver letter (see LV_FS_STDIO_LETTER in
  * config/lv_conf.h) so lv_fs/lv_image can open `path`. */
 const char *fs_lv_path(const char *path, char *buf, size_t cap);
