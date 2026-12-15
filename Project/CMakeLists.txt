@@ -42,7 +42,7 @@ add_library(ui_core STATIC
   src/ui/core/widgets.c
   src/ui/core/sheet.c
   src/ui/core/shell.c
-  src/ui/core/stage.c
+  src/ui/core/deck.c
   src/ui/core/status_bar.c
 )
 target_link_libraries(ui_core PUBLIC lvgl m hal_core)

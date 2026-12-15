@@ -81,20 +81,22 @@ static void tokens_init(int w, int h)
     CFG.radius_sm = (int)(CFG.radius * UI_RADIUS_SM_FACTOR);
     CFG.radius_xs = (int)(CFG.radius * UI_RADIUS_XS_FACTOR);
 
-    /* navigation: glass sidebar on the left, page card on the right */
-    int gap = CFG.gap;
-    CFG.nav_x = gap;
-    CFG.nav_y = CFG.bar_h + gap;
-    CFG.nav_w = (int)(w * UI_NAV_W_RATIO);
-    CFG.nav_h = h - CFG.bar_h - 2 * gap;
-    CFG.page_x = CFG.nav_x + CFG.nav_w + gap;
-    CFG.page_y = CFG.nav_y;
-    CFG.page_w = w - CFG.page_x - gap;
-    CFG.page_h = CFG.nav_h;
-    CFG.nav_item_h = ratio_px(UI_NAV_ITEM_H_RATIO, h, UI_NAV_ITEM_MIN_H);
-    CFG.nav_item_gap = ratio_px(UI_NAV_ITEM_GAP_RATIO, h, UI_NAV_ITEM_GAP_MIN);
-    CFG.nav_icon = ratio_px(UI_NAV_ICON_RATIO, m, UI_NAV_ICON_MIN);
-    CFG.nav_pad = (int)((float)CFG.pad * UI_NAV_PAD_FACTOR);
+    /* deck */
+    bool portrait = w < h;
+    CFG.deck_scale = (int)(256.0f * (portrait ? UI_DECK_SCALE_PORTRAIT : UI_DECK_SCALE_LANDSCAPE));
+    CFG.step = (int)((float)(CFG.deck_scale * w) / 256.0f * UI_DECK_STEP_FACTOR);
+    CFG.side_scale = UI_DECK_SIDE_SCALE_SCR;
+    CFG.side_opa = UI_DECK_SIDE_OPA;
+    CFG.zoom_ms = UI_DECK_ZOOM_IN_MS;
+    CFG.anim_ms = UI_DECK_SNAP_MS;
+    CFG.zoom_out_ms = CFG.anim_ms;
+    CFG.strip_h = ratio_px(UI_STRIP_H_RATIO, h, UI_STRIP_MIN_H);
+    CFG.strip_w = (int)(w * UI_STRIP_W_RATIO);
+    CFG.strip_x = (w - CFG.strip_w) / 2;
+    CFG.strip_y = h - CFG.strip_h - (int)(m * UI_STRIP_BOTTOM_RATIO);
+    CFG.strip_touch_h = (int)(h * UI_STRIP_TOUCH_RATIO);
+    CFG.swipe_px = (int)(w * UI_SWIPE_RATIO);
+    CFG.drag_px = (int)((float)(CFG.deck_scale * w) / 256.0f * UI_DRAG_PAGE_FACTOR);
 
     /* widgets */
     CFG.btn_h = ratio_px(UI_BTN_H_RATIO, h, 24);

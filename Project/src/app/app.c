@@ -34,7 +34,7 @@ static ui_page_t page_slots[APP_MAX_PAGES];
 static const ui_page_t *page_ptrs[APP_MAX_PAGES];
 static int loaded_n;
 static int page_count;
-static const ui_page_t no_pages_page = {"无卡片", "在后台添加插件", NULL, NULL, NULL, NULL};
+static const ui_page_t no_pages_page = {"无卡片", "在后台添加插件", NULL, NULL, NULL};
 
 static uint32_t now_ms(void)
 {
@@ -109,7 +109,6 @@ static void build_pages(void)
         memset(slot, 0, sizeof(*slot));
         slot->title = p->title[0] ? p->title : p->name;
         slot->subtitle = p->subtitle;
-        slot->icon = p->icon[0] ? p->icon : NULL;
         if (!strcmp(p->type, "native")) {
             slot->build = plugin_page_build;
             slot->ctx = p;
@@ -159,10 +158,10 @@ static void apply_config_changes(void)
     if (ch & CONFIG_CHANGE_WALLPAPER) background_set_path(h.wallpaper);
     if ((ch & CONFIG_CHANGE_PAGES) || pch) {
         ui_sheet_close();
-        ui_stage_teardown();
+        ui_deck_init(page_ptrs, 0); /* drop old cards first (also unloads pages) */
         unload_pages();
         build_pages();
-        ui_stage_init(page_ptrs, page_count);
+        ui_deck_init(page_ptrs, page_count);
         printf("[pages] reloaded, %d card(s)\n", page_count);
         fflush(stdout);
     }
@@ -174,6 +173,7 @@ void app_pump(void)
     if (output && output->wants_full_refresh && output->wants_full_refresh())
         screen_invalidate_all();
     lv_timer_handler();
+    ui_deck_tick();
     tick_plugins();
     if (output && output->tick) output->tick();
 }
@@ -198,10 +198,10 @@ int app_run(const app_config_t *cfg)
     screen_init(cfg->w, cfg->h);
     lv_indev_t *indev = input_init(lv_display_get_default());
 
-    /* composition root: the stage only sees page descriptors, never page code */
+    /* composition root: the deck only sees page descriptors, never page code */
     build_pages();
     ui_shell_init(cfg->w, cfg->h, page_ptrs, page_count, host.wallpaper);
-    (void)indev;
+    ui_deck_set_indev(indev);
 
     output_cfg_t oc = {.w = cfg->w,
                        .h = cfg->h,

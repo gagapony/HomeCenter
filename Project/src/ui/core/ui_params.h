@@ -46,17 +46,26 @@
 #define UI_BAR_DOT_RATIO 0.021f    /* status dot diameter (battery level etc.) */
 #define UI_BAR_BORDER_W 1          /* hair line under the bar, 0 = none */
 
-/* ----------------------------------------------------------- navigation --- */
-/* Left sidebar picks the current page; the page itself fills the stage area
- * on the right (glass card, below the status bar). */
-#define UI_NAV_W_RATIO 0.20f         /* sidebar width / screen width */
-#define UI_NAV_ITEM_H_RATIO 0.095f   /* sidebar item height / screen height */
-#define UI_NAV_ITEM_MIN_H 30
-#define UI_NAV_ITEM_GAP_RATIO 0.012f /* gap between items / screen height */
-#define UI_NAV_ITEM_GAP_MIN 4
-#define UI_NAV_ICON_RATIO 0.060f     /* icon badge size / min(w,h) */
-#define UI_NAV_ICON_MIN 18
-#define UI_NAV_PAD_FACTOR 0.66f      /* sidebar padding = pad * factor */
+/* ----------------------------------------------------------------- deck --- */
+
+#define UI_DECK_SCALE_LANDSCAPE 0.62f /* page size in card view (landscape) */
+#define UI_DECK_SCALE_PORTRAIT 0.80f  /* wider cards in portrait */
+#define UI_DECK_STEP_FACTOR 0.78f     /* centre distance between cards */
+#define UI_DECK_SIDE_SCALE_SCR 220    /* neighbour size, 1/256 (0.86) */
+#define UI_DECK_SIDE_OPA 190          /* neighbour opacity in card view */
+#define UI_DECK_ZOOM_IN_MS 140        /* fullscreen -> card view */
+#define UI_DECK_SNAP_MS 300           /* snap to page + grow back (same time) */
+
+/* Bottom scrub strip + gesture thresholds. */
+#define UI_STRIP_W_RATIO 0.55f /* strip width / screen width */
+#define UI_STRIP_H_RATIO 0.012f /* strip thickness / screen height */
+#define UI_STRIP_MIN_H 4
+#define UI_STRIP_BOTTOM_RATIO 0.03f /* gap between strip and screen bottom */
+#define UI_STRIP_TOUCH_RATIO 0.15f  /* bottom band that scrubs all pages */
+#define UI_SWIPE_RATIO 0.055f       /* horizontal travel that flips a page */
+#define UI_DRAG_PAGE_FACTOR 0.90f   /* drag travel equal to one page */
+#define UI_STRIP_THUMB_DIV 2        /* thumb width = strip / (pages * div) */
+#define UI_STRIP_THUMB_MIN 24       /* px */
 
 /* ----------------------------------------------------------------- glass ---
  * Three layers, each rendered on its own so overlapping surfaces compound:
