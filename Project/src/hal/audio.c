@@ -86,6 +86,15 @@ void audio_record_stop(bool discard)
     if (discard) rec_n = 0;
 }
 
+bool audio_play_start(const int16_t *pcm, size_t samples, uint32_t sample_rate)
+{
+    return audio_hw_play_start(pcm, samples, sample_rate);
+}
+
+bool audio_play_busy(void) { return audio_hw_play_busy(); }
+
+void audio_play_stop(void) { audio_hw_play_stop(); }
+
 int audio_record_poll(const int16_t **pcm, size_t *samples)
 {
     if (!recording) return -1;

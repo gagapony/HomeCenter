@@ -13,15 +13,17 @@
 #include "ui/core/ui_params.h"
 
 #define VOICE_REQUEST_TIMEOUT_MS 20000
+#define VOICE_TTS_TIMEOUT_MS 15000
 #define VOICE_TICK_MS 100 /* ui_params AI_*_TICKS are in 100 ms units */
 
-typedef enum { V_IDLE, V_RECORD, V_WAIT, V_SPEAK } phase_t;
+typedef enum { V_IDLE, V_RECORD, V_WAIT, V_TTS_WAIT, V_TTS_PLAY, V_SPEAK } phase_t;
 
 static struct {
     phase_t phase;
     uint32_t t0;
     uint32_t speak_ms;
     bool wake_pending;
+    int16_t *pcm; /* TTS audio kept alive while the backend plays it */
 } V;
 
 static void put16(uint8_t *p, uint16_t v)
@@ -36,6 +38,14 @@ static void put32(uint8_t *p, uint32_t v)
     p[1] = (uint8_t)((v >> 8) & 0xFF);
     p[2] = (uint8_t)((v >> 16) & 0xFF);
     p[3] = (uint8_t)((v >> 24) & 0xFF);
+}
+
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
 }
 
 /* 16 kHz mono s16le WAV container around the captured PCM. */
@@ -62,17 +72,93 @@ static uint8_t *build_wav(const int16_t *pcm, size_t samples, size_t *out_len)
     return wav;
 }
 
+/* Minimal RIFF/WAVE reader: mono 16-bit PCM only (what the bridge returns). */
+static bool parse_wav(const uint8_t *data, size_t len, const uint8_t **pcm, size_t *samples,
+                      uint32_t *rate)
+{
+    if (!data || len < 12 || memcmp(data, "RIFF", 4) || memcmp(data + 8, "WAVE", 4)) return false;
+    bool fmt_ok = false;
+    uint32_t sample_rate = 0;
+    size_t pos = 12;
+    while (pos + 8 <= len) {
+        const uint8_t *id = data + pos;
+        uint32_t size = rd32(data + pos + 4);
+        pos += 8;
+        if (size > len - pos) break;
+        if (!memcmp(id, "fmt ", 4) && size >= 16) {
+            uint16_t format = rd16(data + pos);
+            uint16_t channels = rd16(data + pos + 2);
+            sample_rate = rd32(data + pos + 4);
+            uint16_t bits = rd16(data + pos + 14);
+            fmt_ok = format == 1 && channels == 1 && bits == 16 && sample_rate > 0;
+        } else if (!memcmp(id, "data", 4)) {
+            if (!fmt_ok || size < 2) return false;
+            *pcm = data + pos;
+            *samples = size / 2;
+            *rate = sample_rate;
+            return true;
+        }
+        pos += size + (size & 1);
+    }
+    return false;
+}
+
+static void free_pcm(void)
+{
+    free(V.pcm);
+    V.pcm = NULL;
+}
+
+static void timed_speak_ms(const char *text)
+{
+    int ticks = UI_AI_SPEAK_BASE_TICKS + (int)strlen(text) / UI_AI_SPEAK_PER_CHAR;
+    if (ticks > UI_AI_SPEAK_MAX_TICKS) ticks = UI_AI_SPEAK_MAX_TICKS;
+    V.speak_ms = (uint32_t)ticks * VOICE_TICK_MS;
+}
+
+static void start_timed_speak(void)
+{
+    V.phase = V_SPEAK;
+    V.t0 = lv_tick_get();
+}
+
+static void on_tts(bool ok, const uint8_t *data, size_t len)
+{
+    if (V.phase != V_TTS_WAIT) return;
+    const uint8_t *pcm = NULL;
+    size_t samples = 0;
+    uint32_t rate = 0;
+    if (ok && parse_wav(data, len, &pcm, &samples, &rate)) {
+        size_t bytes = samples * sizeof(int16_t);
+        int16_t *copy = malloc(bytes);
+        if (copy) {
+            memcpy(copy, pcm, bytes);
+            if (audio_play_start(copy, samples, rate)) {
+                V.pcm = copy;
+                V.phase = V_TTS_PLAY;
+                V.t0 = lv_tick_get();
+                V.speak_ms = (uint32_t)(samples * 1000u / rate) + 3000u; /* safety cap */
+                return;
+            }
+            free(copy);
+        }
+    }
+    start_timed_speak(); /* no TTS audio: keep the old timed speaking state */
+}
+
 static void on_result(bool ok, const char *reply, const char *transcript)
 {
     if (V.phase != V_WAIT) return;
     if (transcript && *transcript) ai_set_transcript(transcript);
     const char *out = (ok && reply && *reply) ? reply : "（桥接未连接）检查后台的 bridge 地址";
     ai_reply(out);
-    int ticks = UI_AI_SPEAK_BASE_TICKS + (int)strlen(out) / UI_AI_SPEAK_PER_CHAR;
-    if (ticks > UI_AI_SPEAK_MAX_TICKS) ticks = UI_AI_SPEAK_MAX_TICKS;
-    V.speak_ms = (uint32_t)ticks * VOICE_TICK_MS;
-    V.phase = V_SPEAK;
-    V.t0 = lv_tick_get();
+    timed_speak_ms(out);
+    if (ai_client_tts(out, on_tts)) {
+        V.phase = V_TTS_WAIT;
+        V.t0 = lv_tick_get();
+    } else {
+        start_timed_speak();
+    }
 }
 
 static void on_wake(void) { V.wake_pending = true; }
@@ -97,9 +183,16 @@ void ai_voice_init(void)
     audio_set_wake_cb(on_wake);
 }
 
+static void stop_playback(void)
+{
+    audio_play_stop();
+    free_pcm();
+}
+
 void ai_voice_shutdown(void)
 {
     if (V.phase == V_RECORD) audio_record_stop(true);
+    stop_playback();
     audio_set_wake_cb(NULL);
     audio_shutdown();
     memset(&V, 0, sizeof(V));
@@ -154,6 +247,16 @@ void ai_voice_tick(void)
     }
     case V_WAIT:
         if (now - V.t0 > VOICE_REQUEST_TIMEOUT_MS) on_result(false, "", "");
+        break;
+    case V_TTS_WAIT:
+        if (now - V.t0 > VOICE_TTS_TIMEOUT_MS) start_timed_speak();
+        break;
+    case V_TTS_PLAY:
+        if (!audio_play_busy() || now - V.t0 >= V.speak_ms) {
+            stop_playback();
+            V.phase = V_IDLE;
+            ai_speak_end();
+        }
         break;
     case V_SPEAK:
         if (now - V.t0 >= V.speak_ms) {

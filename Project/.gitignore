@@ -4,3 +4,4 @@ __pycache__/
 *.log
 plugins/**/page-*.so
 plugins/**/page.so
+config/ai.json

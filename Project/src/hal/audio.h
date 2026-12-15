@@ -35,4 +35,12 @@ int audio_record_poll(const int16_t **pcm, size_t *samples);
 void audio_record_stop(bool discard);
 bool audio_is_recording(void);
 
+/* Playback of mono s16le PCM at sample_rate. Non-blocking: the backend reads
+ * `pcm` until audio_play_busy() is false or audio_play_stop(), so the caller
+ * keeps the buffer alive. Returns false when the backend has no output
+ * device (caller falls back to the old timed speaking state). */
+bool audio_play_start(const int16_t *pcm, size_t samples, uint32_t sample_rate);
+bool audio_play_busy(void);
+void audio_play_stop(void);
+
 #endif

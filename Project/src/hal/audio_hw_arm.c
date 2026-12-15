@@ -41,3 +41,17 @@ int audio_hw_read(int16_t *out, int max)
     (void)recording;
     return 0;
 }
+
+bool audio_hw_play_start(const int16_t *pcm, size_t samples, uint32_t sample_rate)
+{
+    /* TODO(arm): play PCM through ALSA or I2S/DAC; return true and keep
+     * audio_hw_play_busy() true until the buffer has been played. */
+    (void)pcm;
+    (void)samples;
+    (void)sample_rate;
+    return false;
+}
+
+bool audio_hw_play_busy(void) { return false; }
+
+void audio_hw_play_stop(void) {}

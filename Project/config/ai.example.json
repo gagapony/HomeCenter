@@ -13,6 +13,14 @@
     "model": "FunAudioLLM/SenseVoiceSmall",
     "api_key": ""
   },
+  "tts": {
+    "url": "",
+    "model": "tts-1",
+    "voice": "alloy",
+    "api_key": "",
+    "format": "wav",
+    "sample_rate": 24000
+  },
   "ha": {
     "url": "",
     "token": "",

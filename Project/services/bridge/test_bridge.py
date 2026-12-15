@@ -93,6 +93,8 @@ with tempfile.TemporaryDirectory() as td:
             "mock": True,
             "llm": {"base_url": "http://llm.test/v1", "model": "m1", "api_key": "sk-test"},
             "asr": {"url": "http://asr.test", "model": "asr1", "api_key": "k2"},
+            "tts": {"url": "http://tts.test/speech", "model": "tts1", "voice": "nova",
+                     "api_key": "k3", "format": "pcm", "sample_rate": 16000},
             "ha": {"url": "http://ha.test/", "token": "t", "domains": "light,sensor"},
         }, f)
     old_env_mock = os.environ.pop("BRIDGE_MOCK", None)
@@ -104,6 +106,9 @@ with tempfile.TemporaryDirectory() as td:
         assert b.LOCATION == "苏州" and b.MOCK is True, (b.LOCATION, b.MOCK)
         assert b.DS_KEY == "sk-test" and b.DS_MODEL == "m1" and b.DS_URL == "http://llm.test/v1"
         assert b.ASR_URL == "http://asr.test" and b.HA_URL == "http://ha.test"
+        assert b.TTS_URL == "http://tts.test/speech" and b.TTS_KEY == "k3"
+        assert b.TTS_MODEL == "tts1" and b.TTS_VOICE == "nova"
+        assert b.TTS_FORMAT == "pcm" and b.TTS_SAMPLE_RATE == 16000
         assert b.HA_DOMAINS == ["light", "sensor"]
         assert b.load_prompt("Memory.md") == "记住我是测试用户"
         # explicit file mock=false wins over auto
@@ -118,6 +123,40 @@ with tempfile.TemporaryDirectory() as td:
 print("ok: settings hot-reload from ai.json")
 
 print("BRIDGE ALL PASS")
+
+# ---------------------------------------------------------------- tts
+b.MOCK = True
+wav = b.synthesize("还有 3 小时 12 分钟")
+import io as _io
+import wave as _wave
+assert wav[:4] == b"RIFF", wav[:16]
+with _wave.open(_io.BytesIO(wav), "rb") as w:
+    assert w.getnchannels() == 1 and w.getsampwidth() == 2, (w.getnchannels(), w.getsampwidth())
+    assert 0.4 <= w.getnframes() / w.getframerate() <= 8.0
+print("ok: mock tts wav", len(wav), "bytes")
+
+# raw PCM from an OpenAI-style TTS response gets wrapped as mono s16le WAV
+class _FakeResp:
+    def __init__(self, data): self.data = data
+    def read(self): return self.data
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+old_urlopen = b.urllib.request.urlopen
+old_mock, old_url = b.MOCK, b.TTS_URL
+b.MOCK = False
+b.TTS_URL = "http://tts.test/speech"
+b.TTS_FORMAT = "pcm"
+b.TTS_SAMPLE_RATE = 16000
+b.urllib.request.urlopen = lambda req, timeout=30: _FakeResp(b"\x00\x01" * 1600)
+try:
+    wrapped = b.synthesize("你好")
+    with _wave.open(_io.BytesIO(wrapped), "rb") as w:
+        assert w.getframerate() == 16000 and w.getnframes() == 1600
+    print("ok: raw pcm wrapped into wav")
+finally:
+    b.urllib.request.urlopen = old_urlopen
+    b.MOCK, b.TTS_URL = old_mock, old_url
 
 # ---------------------------------------------------------------- http endpoints
 import threading
@@ -144,7 +183,15 @@ try:
                                 method="POST", headers={"Content-Type": "application/json"})
     res2 = _json.loads(urllib.request.urlopen(r2).read())
     assert "42" in res2["reply"], res2
+    rt = urllib.request.Request(base + "/tts", data=_json.dumps({"text": "已关闭客厅灯。"}).encode(),
+                                method="POST", headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(rt) as resp:
+        assert resp.headers.get("Content-Type") == "audio/wav", resp.headers
+        audio = resp.read()
+    assert audio[:4] == b"RIFF" and len(audio) > 44, audio[:16]
+    with _wave.open(_io.BytesIO(audio), "rb") as w:
+        assert w.getnframes() > 0
 finally:
     srv.shutdown()
-print("ok: HTTP endpoints /health /weather /listen /ask")
+print("ok: HTTP endpoints /health /weather /listen /ask /tts")
 print("BRIDGE HTTP PASS")

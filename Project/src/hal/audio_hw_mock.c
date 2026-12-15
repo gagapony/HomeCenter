@@ -15,6 +15,7 @@
 
 static uint32_t next_ms;
 static int emitted;
+static uint32_t play_until_ms;
 
 static uint32_t mono_ms(void)
 {
@@ -54,3 +55,16 @@ int audio_hw_read(int16_t *out, int max)
     emitted += n;
     return n;
 }
+
+bool audio_hw_play_start(const int16_t *pcm, size_t samples, uint32_t sample_rate)
+{
+    if (!pcm || !samples || !sample_rate) return false;
+    uint32_t ms = (uint32_t)(samples * 1000u / sample_rate);
+    if (ms < 80) ms = 80;
+    play_until_ms = mono_ms() + ms;
+    return true;
+}
+
+bool audio_hw_play_busy(void) { return (int32_t)(play_until_ms - mono_ms()) > 0; }
+
+void audio_hw_play_stop(void) { play_until_ms = 0; }

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* Tiny HTTP client for the ai bridge (LAN, one job queue at a time).
  * Requests run on a worker thread; results are delivered from
@@ -11,6 +12,8 @@
 /* ok=false on network/HTTP failure; reply is the answer (or the raw JSON body
  * for ai_client_weather); transcript is the recognized text for /listen. */
 typedef void (*ai_client_cb_t)(bool ok, const char *reply, const char *transcript);
+/* TTS audio: mono s16le WAV bytes, valid only during the callback. */
+typedef void (*ai_client_tts_cb_t)(bool ok, const uint8_t *data, size_t len);
 
 /* Bridge base url: config/ai.json "bridge" if set, else HOMECTL_BRIDGE. */
 const char *ai_client_url(void);
@@ -18,13 +21,14 @@ const char *ai_client_url(void);
 bool ai_client_ask(const char *text, ai_client_cb_t cb);
 bool ai_client_listen(const void *wav, size_t len, ai_client_cb_t cb);
 bool ai_client_weather(ai_client_cb_t cb); /* cb.reply = raw /weather JSON */
+bool ai_client_tts(const char *text, ai_client_tts_cb_t cb); /* POST /tts -> wav */
 /* Drop a pending/delivered weather result (e.g. the AI page is being unloaded). */
 void ai_client_cancel_weather(void);
 
 /* Call once per ui tick / timer. */
 void ai_client_poll(void);
 
-/* Extract a JSON string value for `key` (handles \\" and \\n). */
+/* Extract a JSON string value for `key` (handles \" and \n). */
 bool ai_json_string(const char *body, const char *key, char *out, size_t cap);
 
 #endif

@@ -103,7 +103,8 @@ src/ui/pages/<name>/        内置页面的实现（编译成插件 .so，不链
   printer/                    3D 打印机：plugin_printer.c + printer_page.c + printer_sheets.c
   ai/                         AI 助手：plugin_ai.c + ai_page.c + ai_pet.c + ai_weather.c
 config/config.json          host 主配置
-config/ai.json              AI 配置：唤醒词 / bridge 地址 / 天气地址 / mock / llm / asr / ha
+config/ai.json              AI 配置：唤醒词 / bridge / 天气地址 / mock / llm / asr / tts / ha
+                            （含密钥，gitignore；首次运行自动生成，模板见 ai.example.json）
 config/prompts/*.md         提示词：Agent.md（人设与规则）、User.md（用户信息），自动发现
 docs/pet.md                 AI 宠物形象制作流程记录（dsh-pet）
 plugins/@owner/name/        插件目录（见下）
@@ -270,6 +271,10 @@ lvgl 线程依次执行：关闭弹窗 → 拆除页面控件 → 调用旧插�
   - 大模型：`llm.base_url` / `llm.model` / `llm.api_key`；系统提示词 = `config/prompts/Agent.md`
     + `User.md` + 工具/实体说明；工具调用仍走 Home Assistant；
   - ASR：`asr.url` / `asr.model` / `asr.api_key`（`POST /listen` 上传 WAV 转文字）；
+  - TTS：`tts.url`（OpenAI 兼容 `/audio/speech`）/ `tts.model` / `tts.voice` /
+    `tts.api_key` / `tts.format`（`wav` 或 `pcm`）/ `tts.sample_rate`；`POST /tts` 返回
+    mono s16le WAV（`pcm` 会自动包成 WAV）。`mock` 或没配 `tts.url` 时返回按文本长度
+    生成的提示音 WAV；面板 `audio_play_*` 回放，硬件后端未接好时退回原来的定时说话状态；
   - 天气：`location`（如「杭州」「杭州市西湖区」），`GET /weather` 用 Open-Meteo 地理编码 +
     预报（无需 key），bridge 缓存 10 分钟；`mock: true` 时返回示例数据；
   - `mock`：勾选时 /listen 返回轮换的示例语音文本、/weather 返回示例天气，不调真实服务。

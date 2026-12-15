@@ -8,6 +8,7 @@ already live). Python stdlib only.
 
   POST /ask     {"text": "..."}                -> {"reply": "...", "action": {...}}
   POST /listen  (audio/wav bytes)              -> {"text": "...", "reply": "...", "action": ...}
+  POST /tts     {"text": "..."}                -> audio/wav (TTS speech for the reply)
   GET  /weather                                -> weather card fields for config location
   GET  /health                                 -> {"ok": true, "mock": ..., "entities": n}
 
@@ -15,14 +16,19 @@ Settings come from config/ai.json (edited in the web admin; hot-reloaded per
 request) with env vars as fallback. Prompts live in config/prompts/Agent.md
 (agent rules) and config/prompts/User.md (user profile).
 env: BRIDGE_PORT, AI_CONFIG, BRIDGE_MOCK, HA_URL, HA_TOKEN, DEEPSEEK_API_KEY,
-     DEEPSEEK_MODEL, DEEPSEEK_URL, ASR_URL, ASR_KEY, ASR_MODEL, HA_DOMAINS
+     DEEPSEEK_MODEL, DEEPSEEK_URL, ASR_URL, ASR_KEY, ASR_MODEL, TTS_URL, TTS_KEY,
+     TTS_MODEL, TTS_VOICE, TTS_FORMAT, TTS_SAMPLE_RATE, HA_DOMAINS
 """
+import io
 import json
+import math
 import os
 import re
+import struct
 import sys
 import time
 import threading
+import wave
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -55,6 +61,12 @@ DS_URL = os.environ.get("DEEPSEEK_URL", "https://api.deepseek.com/chat/completio
 ASR_URL = os.environ.get("ASR_URL", "")
 ASR_KEY = os.environ.get("ASR_KEY", "")
 ASR_MODEL = os.environ.get("ASR_MODEL", "FunAudioLLM/SenseVoiceSmall")
+TTS_URL = os.environ.get("TTS_URL", "")
+TTS_KEY = os.environ.get("TTS_KEY", "")
+TTS_MODEL = os.environ.get("TTS_MODEL", "tts-1")
+TTS_VOICE = os.environ.get("TTS_VOICE", "alloy")
+TTS_FORMAT = os.environ.get("TTS_FORMAT", "wav")
+TTS_SAMPLE_RATE = int(os.environ.get("TTS_SAMPLE_RATE", "24000") or 24000)
 HA_DOMAINS = os.environ.get(
     "HA_DOMAINS", "light,switch,fan,cover,climate,humidifier,media_player,lock,sensor,binary_sensor"
 ).split(",")
@@ -71,6 +83,7 @@ def reload_settings(force=False):
     """Read config/ai.json (edited by the web admin) and apply it over env defaults."""
     global MOCK, HA_URL, HA_TOKEN, DS_KEY, DS_MODEL, DS_URL
     global ASR_URL, ASR_KEY, ASR_MODEL, HA_DOMAINS, LOCATION, _cfg_sig
+    global TTS_URL, TTS_KEY, TTS_MODEL, TTS_VOICE, TTS_FORMAT, TTS_SAMPLE_RATE
     try:
         sig = os.stat(CONFIG_PATH).st_mtime_ns
     except OSError:
@@ -105,6 +118,16 @@ def reload_settings(force=False):
     ASR_URL = pick("asr.url", "ASR_URL")
     ASR_KEY = pick("asr.api_key", "ASR_KEY")
     ASR_MODEL = pick("asr.model", "ASR_MODEL", "FunAudioLLM/SenseVoiceSmall")
+    TTS_URL = pick("tts.url", "TTS_URL")
+    TTS_KEY = pick("tts.api_key", "TTS_KEY")
+    TTS_MODEL = pick("tts.model", "TTS_MODEL", "tts-1")
+    TTS_VOICE = pick("tts.voice", "TTS_VOICE", "alloy")
+    TTS_FORMAT = pick("tts.format", "TTS_FORMAT", "wav")
+    sr = cfg.get("tts", {}).get("sample_rate") if isinstance(cfg.get("tts"), dict) else None
+    try:
+        TTS_SAMPLE_RATE = int(sr) if sr not in (None, "") else int(os.environ.get("TTS_SAMPLE_RATE") or 24000)
+    except (TypeError, ValueError):
+        TTS_SAMPLE_RATE = 24000
     domains = pick(
         "ha.domains",
         "HA_DOMAINS",
@@ -492,6 +515,62 @@ def get_weather():
     return data
 
 
+# ---------------------------------------------------------------- tts
+
+
+def mock_tts_wav(text):
+    """Short blip WAV whose length scales with the reply (for mock/offline UI)."""
+    rate = 16000
+    dur = min(max(0.4, len(text or "") * 0.075), 8.0)
+    n = int(rate * dur)
+    frames = bytearray()
+    for i in range(n):
+        if (i // 800) % 2 == 0:
+            frames += struct.pack("<h", int(6000 * math.sin(2 * math.pi * 440 * i / rate)))
+        else:
+            frames += struct.pack("<h", 0)
+    bio = io.BytesIO()
+    with wave.open(bio, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+    return bio.getvalue()
+
+
+def synthesize(text):
+    """Text -> mono s16le WAV bytes. Empty tts.url (or mock) returns a blip WAV."""
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("empty text")
+    if MOCK or not TTS_URL:
+        return mock_tts_wav(text)
+    payload = {
+        "model": TTS_MODEL,
+        "voice": TTS_VOICE,
+        "input": text,
+        "response_format": TTS_FORMAT,
+    }
+    req = urllib.request.Request(TTS_URL, data=json.dumps(payload).encode(), method="POST")
+    if TTS_KEY:
+        req.add_header("Authorization", f"Bearer {TTS_KEY}")
+    req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        audio = r.read()
+    if not audio:
+        raise RuntimeError("TTS returned empty audio")
+    if audio[:4] == b"RIFF":
+        return audio
+    # raw PCM from OpenAI-style response_format=pcm -> wrap as mono s16le WAV
+    bio = io.BytesIO()
+    with wave.open(bio, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(TTS_SAMPLE_RATE)
+        w.writeframes(audio)
+    return bio.getvalue()
+
+
 # ---------------------------------------------------------------- asr
 
 
@@ -543,10 +622,13 @@ class Handler(BaseHTTPRequestHandler):
         log(self.address_string(), fmt % args)
 
     def _json(self, code, obj):
-        body = json.dumps(obj, ensure_ascii=False).encode()
+        self._raw(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def _raw(self, code, body, ctype):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -554,7 +636,7 @@ class Handler(BaseHTTPRequestHandler):
         reload_settings()
         if self.path == "/health":
             self._json(200, {"ok": True, "mock": MOCK, "ha": bool(HA_URL), "llm": bool(DS_KEY),
-                             "asr": bool(ASR_URL), "location": LOCATION,
+                             "asr": bool(ASR_URL), "tts": bool(TTS_URL), "location": LOCATION,
                              "entities": len(ha_entities()) if HA_URL else 0})
         elif self.path == "/weather":
             self._json(200, get_weather())
@@ -579,6 +661,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise RuntimeError("ASR not configured (set asr.url in the admin or enable mock)")
                 reply, action = answer(text)
                 self._json(200, {"text": text, "reply": reply, "action": action})
+            elif self.path == "/tts":
+                text = json.loads(raw.decode("utf-8") or "{}").get("text", "")
+                self._raw(200, synthesize(text), "audio/wav")
             else:
                 self._json(404, {"error": "not found"})
         except Exception as e:  # noqa: BLE001
@@ -589,7 +674,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     reload_settings(force=True)
     log(f"listening on 0.0.0.0:{PORT}  config={CONFIG_PATH}  mock={MOCK}  ha={HA_URL or '-'}"
-        f"  llm={'on' if DS_KEY else 'off'}  asr={'on' if ASR_URL else 'off'}  location={LOCATION}")
+        f"  llm={'on' if DS_KEY else 'off'}  asr={'on' if ASR_URL else 'off'}"
+        f"  tts={'on' if TTS_URL else 'off'}  location={LOCATION}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 

@@ -25,6 +25,8 @@ curl -s localhost:8787/ask -H 'Content-Type: application/json' -d '{"text":"小�
   "llm": { "base_url": "https://api.deepseek.com/chat/completions",
            "model": "deepseek-chat", "api_key": "" },
   "asr": { "url": "", "model": "FunAudioLLM/SenseVoiceSmall", "api_key": "" },
+  "tts": { "url": "", "model": "tts-1", "voice": "alloy", "api_key": "",
+           "format": "wav", "sample_rate": 24000 },
   "ha":  { "url": "", "token": "", "domains": "light,switch,..." }
 }
 ```
@@ -41,12 +43,15 @@ curl -s localhost:8787/ask -H 'Content-Type: application/json' -d '{"text":"小�
 | `HA_DOMAINS` | 暴露给助手的域 |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL` / `DEEPSEEK_URL` | 大模型 |
 | `ASR_URL` / `ASR_KEY` / `ASR_MODEL` | OpenAI 兼容的 /audio/transcriptions 端点（如硅基流动 SenseVoice） |
+| `TTS_URL` / `TTS_KEY` / `TTS_MODEL` / `TTS_VOICE` / `TTS_FORMAT` / `TTS_SAMPLE_RATE` | OpenAI 兼容的 /audio/speech 端点（`wav` 或 `pcm`；`pcm` 会按采样率包成 WAV） |
 
 接口：
 
 - `POST /ask` `{"text": "..."}` → `{"reply": "...", "action": {...}|null}`
 - `POST /listen` 原始 wav 音频 → `{"text": "...", "reply": "...", "action": ...}`；
   mock 模式返回轮换的示例转写文本
+- `POST /tts` `{"text": "..."}` → `audio/wav`（16-bit mono；`mock` 或无 `tts.url` 时返回
+  按文本长度生成的提示音 WAV）
 - `GET /weather` → `{"ok":true,"desc":"晴","temp":"24°C","place":"杭州 / 东南风 2 级",
   "tomorrow":"明天 26° / 17°","humidity":"湿度 48%"}`（真实模式用 Open-Meteo 地理编码 +
   预报，按 location 缓存 10 分钟，网络失败回退示例数据）
