@@ -10,4 +10,9 @@ bool ui_sheet_open(const char *title, void (*build)(lv_obj_t *parent));
 void ui_sheet_close(void);
 bool ui_sheet_visible(void);
 
+/* Optional lifecycle hook set by a sheet's build callback. It runs after the
+ * sheet content has been deleted, so a page can drop live widget pointers. */
+typedef void (*ui_sheet_close_cb_t)(void *user_data);
+void ui_sheet_set_close_cb(ui_sheet_close_cb_t cb, void *user_data);
+
 #endif

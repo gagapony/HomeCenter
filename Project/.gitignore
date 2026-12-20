@@ -6,3 +6,4 @@ __pycache__/
 plugins/**/page-*.so
 plugins/**/page.so
 config/ai.json
+config/printer.json

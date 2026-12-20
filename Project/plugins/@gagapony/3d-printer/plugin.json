@@ -1,8 +1,8 @@
 {
   "id": "@gagapony/3d-printer",
   "name": "3D 打印机",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "type": "native",
   "impl": "page",
-  "description": "打印机状态、进度、温度与控制（原生插件，布局参考 KSDIY-F101）"
+  "description": "打印机状态、相机、3D 预览与局域网直连控制"
 }

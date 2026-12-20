@@ -3,8 +3,8 @@
 
 The panel only detects the wake word and uploads audio; this service does
 transcription, understands what to do (fast rules first, DeepSeek tool-calling
-second) and executes it through Home Assistant (where Mijia and the printer
-already live). Python stdlib only.
+second) and executes smart-home actions through Home Assistant. Printer state,
+camera, preview and direct controls use paho-mqtt + Pillow when configured.
 
   POST /ask     {"text": "..."}                -> {"reply": "...", "action": {...}}
   POST /listen  (audio/wav bytes)              -> {"text": "...", "reply": "...", "action": ...}
@@ -34,7 +34,13 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+try:
+    from printer import PrinterService
+except Exception:  # noqa: BLE001 - optional direct printer integration
+    PrinterService = None
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PRINTER = None
 
 
 def _default_config_path():
@@ -173,11 +179,21 @@ def ha_call(path, method="GET", payload=None, timeout=6):
     return json.loads(body) if body else None
 
 
+def ha_binary(path, timeout=15):
+    """Fetch an image/camera frame from Home Assistant without JSON decoding."""
+    if not HA_URL:
+        raise RuntimeError("HA_URL not configured")
+    req = urllib.request.Request(HA_URL + path)
+    req.add_header("Authorization", f"Bearer {HA_TOKEN}")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(), r.headers.get("Content-Type", "application/octet-stream")
+
+
 _cache = {"at": 0.0, "items": []}
 
 
 def ha_entities(force=False):
-    """Flattened state list: [{entity_id, domain, name, state, unit}]."""
+    """Flattened state list with the light attributes the panel needs."""
     if not HA_URL:
         return []
     if not force and time.time() - _cache["at"] < 10 and _cache["items"]:
@@ -194,15 +210,46 @@ def ha_entities(force=False):
         if domain not in HA_DOMAINS:
             continue
         attrs = st.get("attributes", {})
-        out.append(
-            {
-                "entity_id": eid,
-                "domain": domain,
-                "name": attrs.get("friendly_name") or eid,
-                "state": st.get("state", ""),
-                "unit": attrs.get("unit_of_measurement", ""),
-            }
-        )
+        item = {
+            "entity_id": eid,
+            "domain": domain,
+            "name": attrs.get("friendly_name") or eid,
+            "state": st.get("state", ""),
+            "unit": attrs.get("unit_of_measurement", ""),
+        }
+        if domain == "light":
+            modes = attrs.get("supported_color_modes") or []
+            if isinstance(modes, str):
+                modes = [modes]
+            brightness = attrs.get("brightness")
+            brightness = int(round(brightness)) if isinstance(brightness, (int, float)) else -1
+            kelvin = attrs.get("color_temp_kelvin")
+            if kelvin is None and isinstance(attrs.get("color_temp"), (int, float)):
+                kelvin = 1000000.0 / attrs["color_temp"]
+            kelvin = int(round(kelvin)) if isinstance(kelvin, (int, float)) and kelvin > 0 else -1
+            min_k = attrs.get("min_color_temp_kelvin")
+            max_k = attrs.get("max_color_temp_kelvin")
+            if not isinstance(min_k, (int, float)) and isinstance(attrs.get("max_mireds"), (int, float)):
+                min_k = 1000000.0 / attrs["max_mireds"]
+            if not isinstance(max_k, (int, float)) and isinstance(attrs.get("min_mireds"), (int, float)):
+                max_k = 1000000.0 / attrs["min_mireds"]
+            min_k = int(round(min_k)) if isinstance(min_k, (int, float)) else 2700
+            max_k = int(round(max_k)) if isinstance(max_k, (int, float)) else 6500
+            if max_k <= min_k:
+                min_k, max_k = 2700, 6500
+            supports_ct = "color_temp" in modes or kelvin > 0
+            supports_brightness = any(m != "onoff" for m in modes) or brightness >= 0
+            item.update(
+                {
+                    "supports_brightness": bool(supports_brightness),
+                    "supports_color_temp": bool(supports_ct),
+                    "brightness": brightness,
+                    "color_temp_kelvin": kelvin,
+                    "min_color_temp_kelvin": min_k,
+                    "max_color_temp_kelvin": max_k,
+                }
+            )
+        out.append(item)
     _cache.update(at=time.time(), items=out)
     return out
 
@@ -222,7 +269,18 @@ def ha_exec(entity_id, action, value=None):
         data["temperature"] = value
     elif action == "set_brightness":
         service = "turn_on"
-        data["brightness_pct"] = value
+        try:
+            pct = float(value)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "brightness value required"}
+        data["brightness_pct"] = max(0.0, min(100.0, pct))
+    elif action == "set_color_temp":
+        service = "turn_on"
+        try:
+            kelvin = float(value)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "color temperature value required"}
+        data["color_temp_kelvin"] = kelvin
     else:
         return {"ok": False, "error": f"unknown action {action}"}
     try:
@@ -263,9 +321,57 @@ VERBS = sorted(ON + OFF, key=len, reverse=True)
 VERB_RE = "|".join(VERBS)
 
 
+def _printer_direct_state():
+    if PRINTER is None or not PRINTER.configured():
+        return None
+    try:
+        return PRINTER.state()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _printer_direct_command(action, **values):
+    res = PRINTER.command({"action": action, **values})
+    return res.get("ok"), str(res.get("error", ""))
+
+
 def fast_intent(text):
     """Common commands handled without an LLM round trip. Returns (reply, action)."""
     t = WAKE.sub("", text).strip()
+    direct = _printer_direct_state()
+    if direct is not None and "打印" in t:
+        if "暂停" in t and "打印" in t:
+            ok, err = _printer_direct_command("pause")
+            return ("已暂停打印。" if ok else f"打印机没有暂停：{err}"), {
+                "printer": "pause"} if ok else None
+        if any(k in t for k in ("继续打印", "恢复打印")):
+            ok, err = _printer_direct_command("resume")
+            return ("已继续打印。" if ok else f"打印机没有继续：{err}"), {
+                "printer": "resume"} if ok else None
+        if any(k in t for k in ("停止打印", "取消打印")):
+            ok, err = _printer_direct_command("stop")
+            return ("已停止打印。" if ok else f"打印机没有停止：{err}"), {
+                "printer": "stop"} if ok else None
+    if direct is not None and "打印机" in t and "灯" in t and any(v in t for v in ON + OFF):
+        on = any(v in t for v in ON)
+        ok, err = _printer_direct_command("light", value=on)
+        if ok:
+            return ("已打开打印机的灯。" if on else "已关掉打印机的灯。"), {
+                "printer": "light", "on": on}
+        return f"打印机没有执行灯光指令：{err}", None
+    if direct is not None and "打印" in t and any(k in t for k in ("多久", "还剩", "还要", "进度", "几%")):
+        if not direct.get("online") or not direct.get("has_data"):
+            return "打印机目前不在线。", None
+        parts = []
+        if direct.get("progress") is not None:
+            parts.append(f"已完成 {direct.get('progress', 0)}%")
+        remaining = direct.get("remaining", -1)
+        if remaining is not None and remaining >= 0:
+            if remaining >= 60:
+                parts.append(f"还剩 {remaining // 60} 小时 {remaining % 60} 分钟")
+            else:
+                parts.append(f"还剩 {remaining} 分钟")
+        return "，".join(parts) + "。" if parts else "打印机状态还没同步。", None
     if MOCK and not HA_URL:
         if ("打印" in t) and any(k in t for k in ("多久", "还剩", "还要", "进度")):
             return "还有 3 小时 12 分钟，已完成 42%。", None
@@ -345,9 +451,10 @@ def llm_tools():
                         "entity_id": {"type": "string", "description": "来自实体列表的 entity_id"},
                         "action": {
                             "type": "string",
-                            "enum": ["on", "off", "toggle", "set_brightness", "set_temperature"],
+                            "enum": ["on", "off", "toggle", "set_brightness", "set_temperature",
+                                     "set_color_temp"],
                         },
-                        "value": {"type": "number", "description": "亮度百分比或目标温度"},
+                        "value": {"type": "number", "description": "亮度百分比、目标温度或色温开尔文"},
                     },
                     "required": ["entity_id", "action"],
                 },
@@ -670,25 +777,79 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         reload_settings()
-        if self.path == "/health":
+        request = urllib.parse.urlsplit(self.path)
+        if request.path == "/health":
             self._json(200, {"ok": True, "mock": MOCK, "ha": bool(HA_URL), "llm": bool(DS_KEY),
                              "asr": bool(ASR_URL), "tts": bool(TTS_URL), "location": LOCATION,
-                             "entities": len(ha_entities()) if HA_URL else 0})
-        elif self.path == "/weather":
+                             "entities": len(ha_entities()) if HA_URL else 0,
+                             "printer": PRINTER.health() if PRINTER else {"configured": False,
+                                                                          "online": False}})
+        elif request.path == "/weather":
             self._json(200, get_weather())
+        elif request.path == "/ha/states":
+            query = urllib.parse.parse_qs(request.query)
+            force = query.get("force", ["0"])[0].lower() in ("1", "true", "yes")
+            self._json(200, {"ok": True, "entities": ha_entities(force=force)})
+        elif request.path == "/printer/state":
+            self._json(200, PRINTER.state() if PRINTER else
+                       {"ok": False, "configured": False, "online": False,
+                        "error": "printer service not available"})
+        elif request.path == "/printer/camera":
+            query = urllib.parse.parse_qs(request.query)
+            try:
+                width = int(query.get("width", ["0"])[0])
+                height = int(query.get("height", ["0"])[0])
+            except ValueError:
+                width = height = 0
+            body = PRINTER.camera(width, height) if PRINTER else None
+            if body:
+                self._raw(200, body, "image/jpeg")
+            else:
+                self._json(503, {"error": "printer camera unavailable"})
+        elif request.path == "/printer/cover":
+            body = PRINTER.cover() if PRINTER else None
+            if body:
+                self._raw(200, body, "image/png")
+            else:
+                self._json(503, {"error": "printer cover unavailable"})
+        elif request.path == "/ha/image":
+            query = urllib.parse.parse_qs(request.query)
+            entity_id = query.get("entity_id", [""])[0]
+            domain = entity_id.split(".", 1)[0]
+            if domain not in ("camera", "image"):
+                self._json(400, {"error": "camera. or image. entity_id required"})
+                return
+            proxy = "camera_proxy" if domain == "camera" else "image_proxy"
+            path = "/api/" + proxy + "/" + urllib.parse.quote(entity_id)
+            if domain == "camera":
+                try:
+                    width = int(query.get("width", ["0"])[0])
+                    height = int(query.get("height", ["0"])[0])
+                except ValueError:
+                    width = height = 0
+                if width > 0 and height > 0:
+                    path += "?" + urllib.parse.urlencode({"width": width, "height": height})
+            try:
+                body, ctype = ha_binary(path)
+            except Exception as e:  # noqa: BLE001
+                log(f"ha image failed: {e}")
+                self._json(502, {"error": str(e)})
+                return
+            self._raw(200, body, ctype)
         else:
             self._json(404, {"error": "not found"})
 
     def do_POST(self):
         reload_settings()
+        request = urllib.parse.urlsplit(self.path)
         n = int(self.headers.get("Content-Length", "0") or 0)
         raw = self.rfile.read(n) if n else b""
         try:
-            if self.path == "/ask":
+            if request.path == "/ask":
                 text = json.loads(raw.decode("utf-8") or "{}").get("text", "")
                 reply, action = answer(text)
                 self._json(200, {"reply": reply, "action": action})
-            elif self.path == "/listen":
+            elif request.path == "/listen":
                 if MOCK:
                     text = mock_transcript()
                 elif ASR_URL:
@@ -697,9 +858,23 @@ class Handler(BaseHTTPRequestHandler):
                     raise RuntimeError("ASR not configured (set asr.url in the admin or enable mock)")
                 reply, action = answer(text)
                 self._json(200, {"text": text, "reply": reply, "action": action})
-            elif self.path == "/tts":
+            elif request.path == "/tts":
                 text = json.loads(raw.decode("utf-8") or "{}").get("text", "")
                 self._raw(200, synthesize(text), "audio/wav")
+            elif request.path == "/ha/execute":
+                data = json.loads(raw.decode("utf-8") or "{}")
+                entity_id = str(data.get("entity_id", ""))
+                action = str(data.get("action", ""))
+                if "." not in entity_id:
+                    self._json(400, {"ok": False, "error": "entity_id required"})
+                else:
+                    result = ha_exec(entity_id, action, data.get("value"))
+                    self._json(200 if result.get("ok") else 400, result)
+            elif request.path == "/printer/command":
+                data = json.loads(raw.decode("utf-8") or "{}")
+                result = PRINTER.command(data) if PRINTER else {
+                    "ok": False, "error": "printer service not available"}
+                self._json(200 if result.get("ok") else 400, result)
             else:
                 self._json(404, {"error": "not found"})
         except Exception as e:  # noqa: BLE001
@@ -708,10 +883,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global PRINTER
     reload_settings(force=True)
+    if PrinterService is not None:
+        try:
+            PRINTER = PrinterService(log=log)
+            PRINTER.start()
+        except Exception as e:  # noqa: BLE001
+            log("printer service failed:", e)
+            PRINTER = None
     log(f"listening on 0.0.0.0:{PORT}  config={CONFIG_PATH}  mock={MOCK}  ha={HA_URL or '-'}"
         f"  llm={'on' if DS_KEY else 'off'}  asr={'on' if ASR_URL else 'off'}"
-        f"  tts={'on' if TTS_URL else 'off'}  location={LOCATION}")
+        f"  tts={'on' if TTS_URL else 'off'}  location={LOCATION}"
+        f"  printer={'on' if PRINTER and PRINTER.configured() else 'off'}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 

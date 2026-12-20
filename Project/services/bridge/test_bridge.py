@@ -37,6 +37,26 @@ assert calls == [
     ("switch.printer_light", "off"),
     ("switch.bedroom_light", "on"),
 ], calls
+
+# Direct LAN printer quick rules: no HA entity lookup for the common printer asks.
+class FakePrinter:
+    def configured(self): return True
+    def state(self):
+        return {"online": True, "has_data": True, "progress": 42, "remaining": 192}
+    def command(self, data):
+        calls.append(("direct-printer", data))
+        return {"ok": True}
+
+saved_printer = b.PRINTER
+b.PRINTER = FakePrinter()
+try:
+    check("小禾小禾，还有多久打印完", "42", None)
+    check("小禾小禾，关掉打印机的灯", "关掉打印机的灯",
+          {"printer": "light", "on": False})
+    check("小禾小禾，暂停打印", "暂停打印", {"printer": "pause"})
+    assert ("direct-printer", {"action": "light", "value": False}) in calls, calls
+finally:
+    b.PRINTER = saved_printer
 print("BRIDGE RULES PASS")
 
 # ---------------------------------------------------------------- voice / weather / prompts
@@ -199,7 +219,10 @@ import threading
 import urllib.request
 from http.server import ThreadingHTTPServer
 
+# The HTTP test exercises the offline mock path. Do not inherit a real HA URL
+# from the developer's config/ai.json (reload_settings above restores it).
 b.MOCK = True
+b.HA_URL = ""
 b.LOCATION = "测试小区"
 b.reload_settings = lambda force=False: None
 srv = ThreadingHTTPServer(("127.0.0.1", 0), b.Handler)
@@ -227,7 +250,24 @@ try:
     assert audio[:4] == b"RIFF" and len(audio) > 44, audio[:16]
     with _wave.open(_io.BytesIO(audio), "rb") as w:
         assert w.getnframes() > 0
+    states = _json.loads(urllib.request.urlopen(base + "/ha/states?force=1").read())
+    assert states.get("ok") and isinstance(states.get("entities"), list), states
+    rex = urllib.request.Request(
+        base + "/ha/execute",
+        data=_json.dumps({"entity_id": "light.living_room", "action": "on"}).encode(),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    assert _json.loads(urllib.request.urlopen(rex).read()).get("ok")
+    old_binary = b.ha_binary
+    b.ha_binary = lambda path: (b"\x89PNG\r\n\x1a\npreview", "image/png")
+    try:
+        with urllib.request.urlopen(base + "/ha/image?entity_id=image.test_cover") as resp:
+            assert resp.headers.get_content_type() == "image/png"
+            assert resp.read() == b"\x89PNG\r\n\x1a\npreview"
+    finally:
+        b.ha_binary = old_binary
 finally:
     srv.shutdown()
-print("ok: HTTP endpoints /health /weather /listen /ask /tts")
+print("ok: HTTP endpoints /health /weather /listen /ask /tts /ha /ha/image")
 print("BRIDGE HTTP PASS")

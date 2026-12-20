@@ -132,8 +132,8 @@ static long header_content_length(const char *hdr, size_t n)
 }
 
 /* Performs one HTTP request and returns the malloc'd response body. */
-static bool http_call(const char *method, const char *sub, const char *ctype, const void *body,
-                      size_t body_len, uint8_t **out, size_t *out_len, size_t max_body)
+bool ai_client_http(const char *method, const char *sub, const char *ctype, const void *body,
+                    size_t body_len, uint8_t **out, size_t *out_len, size_t max_body)
 {
     const char *url = ai_client_url();
     char host[160] = "127.0.0.1", base[128] = "", path[160];
@@ -290,7 +290,7 @@ static bool do_json_request(const job_t *jb, char *reply, size_t reply_cap, char
     }
     uint8_t *resp = NULL;
     size_t rlen = 0;
-    if (!http_call(method, sub, ctype, raw, raw_len, &resp, &rlen, JSON_MAX)) return false;
+    if (!ai_client_http(method, sub, ctype, raw, raw_len, &resp, &rlen, JSON_MAX)) return false;
     bool ok = false;
     resp = realloc(resp, rlen + 1);
     if (resp) {
@@ -317,8 +317,8 @@ static bool do_tts_request(const job_t *jb, uint8_t **audio, size_t *audio_len)
     char body[640];
     json_escape_into(jb->text, esc, sizeof(esc));
     snprintf(body, sizeof(body), "{\"text\":\"%s\"}", esc);
-    return http_call("POST", "/tts", "application/json", body, strlen(body), audio, audio_len,
-                     TTS_MAX);
+    return ai_client_http("POST", "/tts", "application/json", body, strlen(body), audio, audio_len,
+                          TTS_MAX);
 }
 
 static void *worker(void *arg)

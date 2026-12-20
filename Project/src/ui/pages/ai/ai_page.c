@@ -17,6 +17,7 @@ static lv_obj_t *lbl_status, *lbl_bubble, *dot;
 static void on_pet_tap(lv_event_t *e)
 {
     (void)e;
+    ai_pet_greet();     /* thumbs-up reaction while the tap wakes the mic */
     ai_voice_trigger(); /* tap = software wake word */
 }
 
@@ -50,7 +51,7 @@ static void on_state(const ai_snapshot_t *s)
     }
 }
 
-void ai_page_build(lv_obj_t *parent, const char *pet_image)
+void ai_page_build(lv_obj_t *parent, const ai_pet_art_t *pet_art)
 {
     const int gap = CFG.gap;
     const int pad = CFG.pad_sm;
@@ -85,7 +86,7 @@ void ai_page_build(lv_obj_t *parent, const char *pet_image)
     lv_obj_set_flex_flow(pet_slot, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(pet_slot, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
-    ai_pet_build(pet_slot, on_pet_tap, NULL, pet_image);
+    ai_pet_build(pet_slot, on_pet_tap, NULL, pet_art);
 
     lbl_bubble = ui_label(right, "点我试试", CFG.font_small, CFG.text);
     lv_obj_set_width(lbl_bubble, lv_pct(100));

@@ -12,6 +12,9 @@ typedef struct {
     const char *display;     /* screen output name, NULL = default */
     const char *config_dir;  /* host config dir (config/config.json) */
     const char *plugins_dir; /* plugin dirs (plugins/@owner/name/) */
+    int fb_rotate;           /* fb/GPU display: clockwise rotation, -1 = auto */
+    const char *fb_device;   /* fb output device node */
+    bool use_gpu;            /* use the Mali/NanoVG DRM display for fb when built in */
     bool selftest;
 } app_config_t;
 

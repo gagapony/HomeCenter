@@ -4,9 +4,28 @@
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
-/* one byte per channel, RGB565 panels: hal/screen.c allocates RGB565.
- * (LV_COLOR_DEPTH is deprecated in lvgl 9.6) */
+#ifndef HOMECTL_GPU
+#define HOMECTL_GPU 0
+#endif
+
+/* The RK3566 build drives the panel through LVGL's EGL/NanoVG stack: the GPU
+ * renders into the 32-bpp DRM scanout buffers (XRGB8888) and the 2D engine
+ * handles the browser mirror.  Software builds keep the tiny RGB565 panel. */
+#if HOMECTL_GPU
+#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_ARGB8888
+#define LV_USE_FLOAT 1
+#define LV_USE_MATRIX 1
+#define LV_DRAW_TRANSFORM_USE_MATRIX 1
+#define LV_USE_NANOVG 1
+#define LV_USE_DRAW_NANOVG 1
+#define LV_NANOVG_BACKEND LV_NANOVG_BACKEND_GLES2
+#define LV_USE_OPENGLES 1
+#define LV_USE_LINUX_DRM 1
+#define LV_LINUX_DRM_AUTO_BACKEND 0
+#define LV_LINUX_DRM_BACKEND LV_LINUX_DRM_BACKEND_EGL
+#else
 #define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_RGB565
+#endif
 
 /* Sim runs as a normal linux process: pthreads + libc malloc. */
 #define LV_USE_OS LV_OS_NONE
@@ -15,6 +34,8 @@
 #define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
 
 #define LV_DEF_REFR_PERIOD 16 /* ~60 fps target */
+
+#define LV_USE_SNAPSHOT 1
 
 #define LV_USE_LOG 1
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
@@ -53,7 +74,9 @@
  * no external lib). Bigger cache = the 5 card images stay decoded. */
 #define LV_USE_LODEPNG 1
 #define LV_USE_TJPGD 1
-#define LV_CACHE_DEF_SIZE (32 * 1024 * 1024)
+/* The GPU page cache adds four decoded 1280x756 ARGB images on top of the
+ * wallpaper and cards; keep the whole working set decoded. */
+#define LV_CACHE_DEF_SIZE (128 * 1024 * 1024)
 
 #define LV_USE_FLEX 1
 #define LV_USE_GRID 1

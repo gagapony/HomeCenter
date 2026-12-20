@@ -537,9 +537,18 @@
       </div>
       <div class="card" id="plPetCard" hidden>
         <h2>宠物形象 <span class="sub">（AI 助手）</span></h2>
-        <p class="hint">上传一张透明底 PNG/JPG 作为 AI 宠物形象（存为插件目录里的 pet.png 并写入 config.json 的 pet 字段）；
-          不设置时显示默认的矢量小机器人。角色制作流程见 docs/pet.md。</p>
+        <p class="hint">默认是像素风小禾：待机、眨眼、点我、聆听、思考、回答各一张 512px 透明底图。
+          选择状态后上传 PNG/JPG 即可替换对应图片，文件名写入 config.json；某个状态没配图会自动回退到待机，
+          待机也不配图时回退到矢量小机器人。推荐沿用 64×64 像素网格（8 倍最近邻放大）。详见 docs/pet.md。</p>
         <div class="row">
+          <select id="plPetState" style="max-width:220px" aria-label="宠物状态">
+            <option value="pet">待机 · pet.png</option>
+            <option value="pet_blink">眨眼 · pet-blink.png</option>
+            <option value="pet_greet">点我 · pet-greet.png</option>
+            <option value="pet_listening">聆听 · pet-listening.png</option>
+            <option value="pet_thinking">思考 · pet-thinking.png</option>
+            <option value="pet_speaking">回答 · pet-speaking.png</option>
+          </select>
           <label class="filebtn ghost">
             <input id="plPetFile" type="file" accept="image/png,image/jpeg">
             <span class="ficon">✦</span>
@@ -1073,12 +1082,14 @@ function renderPlugin(id) {
     const f = $('plPetFile').files[0];
     if (!f) { toast('先选择一张 PNG / JPG 图片', true); return; }
     const ext = /\.jpe?g$/i.test(f.name) ? 'jpg' : 'png';
-    const name = 'pet.' + ext;
+    const key = $('plPetState').value;
+    const base = key === 'pet' ? 'pet' : 'pet-' + key.slice(4).replace(/_/g, '-');
+    const name = base + '.' + ext;
     $('plPetUp').disabled = true;
     try {
       const base64 = await readB64(f);
       await postJson('/api/plugins/asset/' + encodeURIComponent(p.id), { name, base64 });
-      curConfig.pet = name;
+      curConfig[key] = name;
       renderJsonForm($('plConfigForm'), curConfig);
       await postJson('/api/plugins/save/' + encodeURIComponent(p.id), { config: curConfig, style: curStyle });
       toast('宠物形象已更新');
@@ -1089,6 +1100,10 @@ function renderPlugin(id) {
   $('plPetFile').onchange = () => {
     const f = $('plPetFile').files[0];
     $('plPetFileName').textContent = f ? f.name : '选择宠物图片';
+  };
+  $('plPetState').onchange = () => {
+    $('plPetFile').value = '';
+    $('plPetFileName').textContent = '选择宠物图片';
   };
 
   $('plSave').onclick = async () => {

@@ -5,6 +5,18 @@
 
 #include <string.h>
 
+/* Artwork slots. idle is mandatory for the image path; every other slot falls
+ * back to idle when it is not configured. */
+typedef enum {
+    PET_ART_IDLE,
+    PET_ART_BLINK,
+    PET_ART_LISTENING,
+    PET_ART_THINKING,
+    PET_ART_SPEAKING,
+    PET_ART_GREET,
+    PET_ART_COUNT
+} pet_art_t;
+
 static struct {
     lv_obj_t *box;
     lv_obj_t *eyes[2];
@@ -15,30 +27,93 @@ static struct {
     ai_state_t state;
     int eye_w, eye_h;
     bool use_image;
+    int img_dy;
+    const char *art[PET_ART_COUNT];
+    const char *cur_art;
+    int greet_ticks; /* thumb-up reaction shown over the listening state */
 } pet;
+
+/* 0..amp triangular wave; cheap integer "breathing" without libm. */
+static int pet_wave(int tick, int period, int amp)
+{
+    if (period <= 0) return 0;
+    int phase = tick % (period * 2);
+    if (phase > period) phase = period * 2 - phase;
+    return phase * amp / period;
+}
+
+static bool pet_blink_now(void)
+{
+    if (pet.state != AI_IDLE) return false;
+    int phase = pet.tick % UI_AI_PET_BLINK_TICKS;
+    return phase == 0 || phase == 1;
+}
+
+static pet_art_t pet_art_for_state(ai_state_t st)
+{
+    switch (st) {
+    case AI_LISTENING: return PET_ART_LISTENING;
+    case AI_THINKING: return PET_ART_THINKING;
+    case AI_SPEAKING: return PET_ART_SPEAKING;
+    case AI_IDLE:
+    default: return PET_ART_IDLE;
+    }
+}
+
+static const char *pet_art_path(pet_art_t art)
+{
+    if (art < 0 || art >= PET_ART_COUNT) return NULL;
+    return pet.art[art];
+}
+
+static void pet_update_art(void)
+{
+    if (!pet.use_image || !pet.img) return;
+
+    pet_art_t art = pet_art_for_state(pet.state);
+    if (pet.greet_ticks > 0 && pet_art_path(PET_ART_GREET))
+        art = PET_ART_GREET;
+    else if (pet.state == AI_IDLE && pet_blink_now() && pet_art_path(PET_ART_BLINK))
+        art = PET_ART_BLINK;
+
+    const char *src = pet_art_path(art);
+    if (!src) src = pet_art_path(PET_ART_IDLE);
+    if (!src || src == pet.cur_art) return;
+    pet.cur_art = src;
+    lv_image_set_src(pet.img, src);
+}
 
 static void pet_apply_image(void)
 {
     int dy = 0;
-    switch (pet.state) {
-    case AI_LISTENING:
-        dy = -UI_AI_PET_IMG_LIFT_PX;
-        break;
-    case AI_THINKING:
-        dy = UI_AI_PET_IMG_DROOP_PX;
-        break;
-    case AI_SPEAKING: {
-        int step = pet.tick % (UI_AI_PET_MOUTH_STEPS * 2);
-        if (step > UI_AI_PET_MOUTH_STEPS) step = UI_AI_PET_MOUTH_STEPS * 2 - step;
-        dy = -step * UI_AI_PET_IMG_BOUNCE_PX / UI_AI_PET_MOUTH_STEPS;
-        break;
+    if (pet.greet_ticks > 0) {
+        dy = -pet_wave(pet.tick, UI_AI_PET_IMG_GREET_PERIOD_TICKS,
+                       UI_AI_PET_IMG_GREET_BOUNCE_PX);
+    } else {
+        switch (pet.state) {
+        case AI_LISTENING:
+            dy = -UI_AI_PET_IMG_LIFT_PX -
+                 pet_wave(pet.tick, UI_AI_PET_IMG_LISTEN_PERIOD_TICKS, UI_AI_PET_IMG_SWAY_PX);
+            break;
+        case AI_THINKING:
+            dy = UI_AI_PET_IMG_DROOP_PX +
+                 pet_wave(pet.tick, UI_AI_PET_IMG_THINK_PERIOD_TICKS, UI_AI_PET_IMG_SWAY_PX);
+            break;
+        case AI_SPEAKING:
+            dy = -pet_wave(pet.tick, UI_AI_PET_IMG_SPEAK_PERIOD_TICKS,
+                           UI_AI_PET_IMG_BOUNCE_PX);
+            break;
+        case AI_IDLE:
+        default:
+            dy = -pet_wave(pet.tick, UI_AI_PET_IMG_IDLE_PERIOD_TICKS,
+                           UI_AI_PET_IMG_IDLE_BOB_PX);
+            break;
+        }
     }
-    case AI_IDLE:
-    default:
-        dy = 0;
-        break;
+    if (dy != pet.img_dy) {
+        pet.img_dy = dy;
+        lv_obj_set_style_translate_y(pet.img, dy, 0);
     }
-    lv_obj_set_style_translate_y(pet.img, dy, 0);
 }
 
 static void pet_tick(lv_timer_t *t)
@@ -46,11 +121,13 @@ static void pet_tick(lv_timer_t *t)
     (void)t;
     pet.tick++;
     if (pet.use_image) {
+        if (pet.greet_ticks > 0) pet.greet_ticks--;
+        pet_update_art();
         pet_apply_image();
         return;
     }
-    int blink = (pet.state == AI_IDLE) &&
-                (pet.tick % UI_AI_PET_BLINK_TICKS == 0 || pet.tick % UI_AI_PET_BLINK_TICKS == 1);
+
+    int blink = pet_blink_now();
     int eye_h = pet.eye_h;
     int mouth_h = UI_AI_PET_FACE_H_MIN;
 
@@ -72,29 +149,55 @@ static void pet_tick(lv_timer_t *t)
         break;
     }
     for (int i = 0; i < 2; i++) {
+        if (lv_obj_get_height(pet.eyes[i]) == eye_h) continue;
         lv_obj_set_height(pet.eyes[i], eye_h);
         lv_obj_align(pet.eyes[i], LV_ALIGN_CENTER, i == 0 ? -CFG.pet_eye_dx : CFG.pet_eye_dx,
                      -CFG.pet_eye_dy);
     }
-    lv_obj_set_height(pet.mouth, mouth_h);
-    lv_obj_align(pet.mouth, LV_ALIGN_CENTER, 0, CFG.pet_mouth_y);
+    if (lv_obj_get_height(pet.mouth) != mouth_h) {
+        lv_obj_set_height(pet.mouth, mouth_h);
+        lv_obj_align(pet.mouth, LV_ALIGN_CENTER, 0, CFG.pet_mouth_y);
+    }
 }
 
 void ai_pet_set_state(ai_state_t st)
 {
     pet.state = st;
-    pet.tick = 1; /* apply right away on the next tick */
+    pet.tick = 0;
+    if (st != AI_LISTENING) pet.greet_ticks = 0;
     if (pet.timer) pet_tick(pet.timer);
 }
 
+void ai_pet_greet(void)
+{
+    if (!pet.use_image || !pet.img || !pet_art_path(PET_ART_GREET) ||
+        pet.state != AI_IDLE)
+        return;
+    pet.greet_ticks = UI_AI_PET_GREET_TICKS;
+    pet.tick = 0;
+    pet_update_art();
+    pet_apply_image();
+}
+
 void ai_pet_build(lv_obj_t *parent, lv_event_cb_t on_tap, void *user_data,
-                  const char *image_path)
+                  const ai_pet_art_t *art)
 {
     int size = CFG.pet_head;
     pet.eye_w = CFG.pet_eye_w;
     pet.eye_h = CFG.pet_eye_h;
     pet.state = AI_IDLE;
-    pet.use_image = image_path && *image_path;
+    pet.img_dy = 0;
+    pet.cur_art = NULL;
+    pet.greet_ticks = 0;
+    pet.tick = 0;
+
+    pet.art[PET_ART_IDLE] = art ? art->idle : NULL;
+    pet.art[PET_ART_BLINK] = art ? art->blink : NULL;
+    pet.art[PET_ART_LISTENING] = art ? art->listening : NULL;
+    pet.art[PET_ART_THINKING] = art ? art->thinking : NULL;
+    pet.art[PET_ART_SPEAKING] = art ? art->speaking : NULL;
+    pet.art[PET_ART_GREET] = art ? art->greet : NULL;
+    pet.use_image = pet.art[PET_ART_IDLE] && *pet.art[PET_ART_IDLE];
 
     lv_obj_t *box = lv_obj_create(parent);
     pet.box = box;
@@ -110,7 +213,8 @@ void ai_pet_build(lv_obj_t *parent, lv_event_cb_t on_tap, void *user_data,
         pet.img = lv_image_create(box);
         lv_obj_set_size(pet.img, CFG.pet_box, CFG.pet_box);
         lv_obj_center(pet.img);
-        lv_image_set_src(pet.img, image_path);
+        pet.cur_art = pet.art[PET_ART_IDLE];
+        lv_image_set_src(pet.img, pet.cur_art);
         lv_image_set_inner_align(pet.img, LV_IMAGE_ALIGN_CONTAIN);
         lv_obj_set_clickable(pet.img, false);
         lv_obj_set_scrollable(pet.img, false);

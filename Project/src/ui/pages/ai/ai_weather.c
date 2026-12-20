@@ -1,6 +1,7 @@
 #include "ui/pages/ai/ai_weather.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 #include "ai/ai_client.h"
@@ -13,6 +14,13 @@ static lv_timer_t *clock_timer, *weather_timer;
 static int weather_countdown = 0; /* seconds until the next fetch */
 static bool weather_pending;
 
+static void set_label(lv_obj_t *label, const char *text)
+{
+    if (!label || !text) return;
+    const char *cur = lv_label_get_text(label);
+    if (!cur || strcmp(cur, text)) lv_label_set_text(label, text);
+}
+
 static void on_weather(bool ok, const char *body, const char *text)
 {
     (void)text;
@@ -22,13 +30,11 @@ static void on_weather(bool ok, const char *body, const char *text)
         weather_countdown = UI_AI_WEATHER_RETRY_SEC;
         return;
     }
-    if (ai_json_string(body, "temp", temp, sizeof(temp)) && lbl_temp) lv_label_set_text(lbl_temp, temp);
-    if (ai_json_string(body, "place", place, sizeof(place)) && lbl_place) lv_label_set_text(lbl_place, place);
-    if (ai_json_string(body, "tomorrow", tomorrow, sizeof(tomorrow)) && lbl_tomorrow)
-        lv_label_set_text(lbl_tomorrow, tomorrow);
-    if (ai_json_string(body, "humidity", humidity, sizeof(humidity)) && lbl_humi)
-        lv_label_set_text(lbl_humi, humidity);
-    if (lbl_desc) lv_label_set_text(lbl_desc, desc);
+    if (ai_json_string(body, "temp", temp, sizeof(temp))) set_label(lbl_temp, temp);
+    if (ai_json_string(body, "place", place, sizeof(place))) set_label(lbl_place, place);
+    if (ai_json_string(body, "tomorrow", tomorrow, sizeof(tomorrow))) set_label(lbl_tomorrow, tomorrow);
+    if (ai_json_string(body, "humidity", humidity, sizeof(humidity))) set_label(lbl_humi, humidity);
+    set_label(lbl_desc, desc);
     weather_countdown = UI_AI_WEATHER_REFRESH_SEC;
 }
 
@@ -50,17 +56,21 @@ static void clock_tick(lv_timer_t *t)
     time_t now = time(NULL);
     struct tm tm_;
     localtime_r(&now, &tm_);
-    if (lbl_clock) lv_label_set_text_fmt(lbl_clock, "%02d:%02d", tm_.tm_hour, tm_.tm_min);
+    char hm[8];
+    snprintf(hm, sizeof(hm), "%02d:%02d", tm_.tm_hour, tm_.tm_min);
+    set_label(lbl_clock, hm);
     if (lbl_date) {
         static const char *wd[] = {"日", "一", "二", "三", "四", "五", "六"};
-        lv_label_set_text_fmt(lbl_date, "%d月%d日 周%s", tm_.tm_mon + 1, tm_.tm_mday,
-                              wd[tm_.tm_wday % 7]);
+        char date[32];
+        snprintf(date, sizeof(date), "%d月%d日 周%s", tm_.tm_mon + 1, tm_.tm_mday,
+                 wd[tm_.tm_wday % 7]);
+        set_label(lbl_date, date);
     }
     if (lbl_greet) {
         int h = tm_.tm_hour;
         const char *g = h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 13 ? "中午好" : h < 18 ? "下午好"
                         : h < 23 ? "晚上好" : "夜深了";
-        lv_label_set_text(lbl_greet, g);
+        set_label(lbl_greet, g);
     }
 }
 

@@ -25,6 +25,40 @@ set(HOMECTL_TARGET_ARCH "${HC_ARCH}" CACHE STRING
 set_property(CACHE HOMECTL_TARGET_ARCH PROPERTY STRINGS x86_64 aarch64 armv7l)
 message(STATUS "HomeCtl target architecture: ${HOMECTL_TARGET_ARCH}")
 
+# GPU rendering: LVGL's Linux DRM/EGL display driver with the NanoVG renderer
+# on the Mali-G52.  The reference RK3566 rootfs ships libmali, libdrm and
+# libgbm; other targets keep the software framebuffer.  Default to enabled only
+# for a native aarch64 build, where the system libdrm/libgbm match the target.
+set(_hc_gpu_default OFF)
+if(HC_ARCH STREQUAL "aarch64" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  set(_hc_gpu_default ON)
+endif()
+option(HOMECTL_GPU "Use Mali GPU/NanoVG/DRM for the physical display" ${_hc_gpu_default})
+if(HOMECTL_GPU AND NOT HC_ARCH STREQUAL "aarch64")
+  message(FATAL_ERROR "HOMECTL_GPU is only supported for aarch64 builds")
+endif()
+if(HOMECTL_GPU)
+  add_compile_definitions(HOMECTL_GPU=1)
+  # Tell LVGL's CMake dependency resolver which system libraries it needs.
+  set(CONFIG_LV_USE_LINUX_DRM ON CACHE BOOL "" FORCE)
+  set(CONFIG_LV_LINUX_DRM_USE_EGL ON CACHE BOOL "" FORCE)
+  set(CONFIG_LV_USE_LINUX_DRM_GBM_BUFFERS ON CACHE BOOL "" FORCE)
+  set(CONFIG_LV_USE_OPENGLES ON CACHE BOOL "" FORCE)
+  set(CONFIG_LV_USE_NANOVG ON CACHE BOOL "" FORCE)
+  set(CONFIG_LV_USE_DRAW_NANOVG ON CACHE BOOL "" FORCE)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(HOMECTL_DRM REQUIRED IMPORTED_TARGET libdrm)
+  pkg_check_modules(HOMECTL_GBM REQUIRED IMPORTED_TARGET gbm)
+else()
+  add_compile_definitions(HOMECTL_GPU=0)
+  set(CONFIG_LV_USE_LINUX_DRM OFF CACHE BOOL "" FORCE)
+  set(CONFIG_LV_LINUX_DRM_USE_EGL OFF CACHE BOOL "" FORCE)
+  set(CONFIG_LV_USE_LINUX_DRM_GBM_BUFFERS OFF CACHE BOOL "" FORCE)
+  set(CONFIG_LV_USE_OPENGLES OFF CACHE BOOL "" FORCE)
+  set(CONFIG_LV_USE_NANOVG OFF CACHE BOOL "" FORCE)
+  set(CONFIG_LV_USE_DRAW_NANOVG OFF CACHE BOOL "" FORCE)
+endif()
+
 # LVGL source tree, e.g. -DLVGL_DIR=/opt/lvgl
 if(NOT LVGL_DIR)
   set(LVGL_DIR "$ENV{LVGL_DIR}")
@@ -35,6 +69,8 @@ endif()
 
 set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/config/lv_conf.h" CACHE PATH "")
 set(LV_BUILD_INSTALL OFF CACHE BOOL "")
+set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
+set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory("${LVGL_DIR}" "${CMAKE_BINARY_DIR}/lvgl")
 
 # The browser screencast output is optional: -DHOMECTL_WITH_WEB=OFF builds a
@@ -58,6 +94,7 @@ add_library(hal_core STATIC
   src/hal/fs.c
   src/hal/input.c
   src/hal/screen.c
+  src/hal/power.c
   src/hal/audio.c
   ${HC_AUDIO_BACKEND}
 )
@@ -75,6 +112,7 @@ add_library(ui_core STATIC
   src/ui/core/shell.c
   src/ui/core/deck.c
   src/ui/core/status_bar.c
+  src/ui/core/hud.c
 )
 target_link_libraries(ui_core PUBLIC lvgl m hal_core)
 
@@ -93,6 +131,8 @@ target_compile_definitions(config_core PRIVATE
 add_library(ai_core STATIC
   src/ai/ai_state.c
   src/ai/ai_client.c
+  src/ai/ha_client.c
+  src/ai/printer_client.c
   src/ai/ai_voice.c
 )
 target_link_libraries(ai_core PUBLIC hal_core config_core)
@@ -133,6 +173,10 @@ add_hc_plugin(plugin_ai "@gagapony/ai-assistant"
   src/ui/pages/ai/ai_pet.c
   src/ui/pages/ai/ai_weather.c)
 
+add_hc_plugin(plugin_home "@gagapony/home-dashboard"
+  src/ui/pages/home/plugin_home.c
+  src/ui/pages/home/home_page.c)
+
 # --- host executable ---------------------------------------------------------
 set(HOMECTL_SOURCES
   src/main.c
@@ -140,8 +184,15 @@ set(HOMECTL_SOURCES
   src/app/config.c
   src/app/selftest.c
   src/output/none.c
+  src/output/fbdev.c
   src/output/registry.c
 )
+
+if(HOMECTL_GPU)
+  list(APPEND HOMECTL_SOURCES
+    src/hal/glibc_compat.c
+  )
+endif()
 
 if(HOMECTL_WITH_WEB)
   list(APPEND HOMECTL_SOURCES
@@ -151,10 +202,18 @@ if(HOMECTL_WITH_WEB)
     src/output/web/web.c
     src/output/web/ws.c
   )
+  if(HOMECTL_GPU)
+    list(APPEND HOMECTL_SOURCES
+      src/output/web/gpu_mirror.c
+    )
+  endif()
 endif()
 
 add_executable(homectl ${HOMECTL_SOURCES})
 target_include_directories(homectl PRIVATE src)
+if(HOMECTL_GPU)
+  target_include_directories(homectl PRIVATE third_party/librga)
+endif()
 target_compile_options(homectl PRIVATE ${HC_WARNINGS})
 # Plugins resolve lvgl / ui_core / ai_core symbols from the executable, so those
 # archives are linked whole and the executable exports its symbols.
@@ -162,8 +221,15 @@ target_link_libraries(homectl PRIVATE
   $<LINK_LIBRARY:WHOLE_ARCHIVE,ui_core>
   $<LINK_LIBRARY:WHOLE_ARCHIVE,ai_core>
   config_core hal_core lvgl m pthread)
+if(HOMECTL_GPU)
+  target_sources(homectl PRIVATE src/hal/drm_pace.c src/hal/gpu_masks.c)
+  target_link_options(homectl PRIVATE -Wl,--wrap=lv_draw_nanovg_label
+    -Wl,--wrap=lv_draw_nanovg_border -Wl,--wrap=lv_draw_nanovg_fill)
+  target_link_options(homectl PRIVATE -Wl,--wrap=drmHandleEvent -Wl,--wrap=drmModePageFlip)
+  target_link_libraries(homectl PRIVATE PkgConfig::HOMECTL_DRM PkgConfig::HOMECTL_GBM)
+endif()
 set_target_properties(homectl PROPERTIES ENABLE_EXPORTS ON)
-add_dependencies(homectl plugin_printer plugin_ai)
+add_dependencies(homectl plugin_printer plugin_ai plugin_home)
 
 if(HOMECTL_WITH_WEB)
   target_compile_definitions(homectl PRIVATE HOMECTL_WITH_WEB=1)

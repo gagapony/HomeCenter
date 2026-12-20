@@ -8,10 +8,11 @@
      │
    ui/           纯 lvgl：卡片堆叠、页面、面板  ← 不认识 json/socket/文件
      │
-   hal/          screen(帧缓冲 + lvgl display) / input(触摸) / fs(路径)
+   hal/          screen(软件帧缓冲 / Mali GPU DRM+NanoVG) / input(触摸) / fs(路径)
      │
    output/       可选：帧缓冲给谁看
      ├─ none     什么都不做（真机形态）
+     ├─ fb       写 Linux framebuffer，或作为 GPU 直驱面板的占位输出
      └─ web      浏览器投屏：http + websocket（唯一带 socket/线程的地方）
 ```
 
@@ -19,7 +20,13 @@
 shutdown）。app 只拿到这个结构体指针，UI 完全不知道有没有人在看屏幕。网页投屏是
 **编译期可关、运行期可选**的一个 output。
 
-零第三方运行依赖：libc + pthread + lvgl。没有 SDL / VNC / Xvfb。
+软件构建的零第三方运行依赖：libc + pthread + lvgl。没有 SDL / VNC / Xvfb。
+
+RK3566 的 `aarch64` 构建在主机也是 `aarch64` 时默认启用 `HOMECTL_GPU`：物理面板由
+Mali GPU + LVGL Linux DRM/EGL + NanoVG 直接渲染，网页投屏由 RGA 从 DRM 当前扫描输出
+帧缓冲取帧并做旋转/RGB565 转换。这个构建额外使用板端已有的 `libmali`（EGL/GLESv2）、
+`libdrm.so.2`、`libgbm.so.1`；网页镜像还使用 `librga.so.2`（RGA 1.3.1 C API，运行时
+`dlopen`）。这些库由 RK3566 的 Buildroot rootfs 提供，不打包进发布包。
 
 ## macOS：Apple container（原生容器，不使用 Docker Compose）
 
@@ -147,8 +154,80 @@ homectl-0.1.0-linux-<arch>/
 `.github/workflows/build.yml` 会按三架构矩阵构建、自检并上传 artifact。
 
 发布包动态链接 `libc` / `libm`，由 Ubuntu 24.04 交叉工具链构建；目标设备需要兼容的 glibc
-（当前二进制引用到 `GLIBC_2.34`）。如果目标板系统更老，应换用对应 SDK/toolchain 重新构建，
-或另行做静态链接。`lvgl`、插件和字体已经打进发布包，不需要在目标机上安装。
+（当前二进制引用到 `GLIBC_2.34`；NanoVG 需要的 `fmodf` 由
+`src/hal/glibc_compat.c` 绑定到板端可用的 `GLIBC_2.17` 版本）。如果目标板系统更老，应换用
+对应 SDK/toolchain 重新构建，或另行做静态链接。`lvgl`、插件和字体已经打进发布包，
+不需要在目标机上安装。`HOMECTL_GPU=ON` 的发布包还会 `NEEDED` `libdrm.so.2` 和
+`libgbm.so.1`，运行 GPU 显示时加载板端 Mali/EGL/GLES，启用网页镜像时加载 `librga.so.2`。
+
+## RK3566：Mali GPU 显示和 RGA 网页镜像
+
+`HOMECTL_GPU` 是 CMake 选项。目标为 `aarch64` 且构建主机也是 `aarch64` 时默认开启；
+其他情况默认关闭，所以 x86_64/armv7l 和 cross 构建仍然使用原来的软件 RGB565 路径。
+在开发容器里（aarch64 主机但没有 `/dev/dri/card0`），`build.sh run` / `run-bg` 会自动
+改用 `build/aarch64-soft` 的 `HOMECTL_GPU=OFF` 软件构建，拖动布局与板端一致；板端的
+GPU 构建仍是 `build/aarch64`。需要显式控制时传 `-DHOMECTL_GPU=ON/OFF`。开发镜像已经包含 `libdrm-dev`、`libgbm-dev`；
+在 x86 主机上交叉构建 aarch64 GPU 版本时，还需要目标架构的 libdrm/gbm 开发库。
+
+开启后，用 `--display fb,web` 启动时会按下面的方式工作：
+
+- **物理面板**：`hal/screen` 创建 LVGL 的 Linux DRM/EGL display，用 NanoVG 在 Mali-G52
+  上完成绘制。当前面板原生模式是 720×1280，UI 逻辑尺寸 1280×720，默认自动采用 90° 顺时针
+  内容旋转（`--fb-rotate` 仍可覆盖 0/90/180/270）。`fb` 输出在 GPU 模式下变成占位输出，
+  不会再打开 `/dev/fb0`；`--no-gpu` 可强制回到软件 framebuffer。
+- **网页投屏**：`web` 线程用 RGA 从 DRM 当前扫描输出 framebuffer 的 dma-buf 取帧，
+  反向旋转回逻辑方向并转换/缩放为 RGB565，2 fps 采样且只在画面变化时发送。GPU 渲染路径
+  不做 `glReadPixels`；浏览器输入仍按逻辑 UI 坐标发送，`input_push` 会把它换算到面板
+  原生坐标，再由 LVGL 按显示旋转还原。镜像默认按全分辨率、2 fps 取帧；可用
+  `HOMECTL_MIRROR_SCALE`（25-100）降低镜像分辨率，或用 `HOMECTL_MIRROR_MS` 调取帧间隔。
+- **卡片切换实时渲染**：GPU 模式的卡片滑动、翻页动画和静止状态全程实时绘制页面
+  控件（玻璃底板按 deck 缩放改 `size/pos/radius`，内容卡用 `transform_scale`），状态栏
+  时钟、天气、打印机相机/封面在切卡过程中也是实时值——没有任何启动快照或缓存假图
+  （曾试验过启动快照缓存，切卡时显示的是抓取时刻的静态图，时钟会停在缓存时刻，已
+  移除）。滑动时卡片只在完全移出屏幕后才隐藏，左右最外侧的卡片会连续滑入/滑出；
+  松手后动画归位。软件路径同样实时绘制。默认 GPU 路径同时最多显示两张实时卡片，
+  加载壁纸时一次合成压暗遮罩和玻璃底色，翻页时不需要重复叠加全屏遮罩。
+- **CPU 调频**：实时渲染路径受 CPU 调频影响明显。默认 `interactive` governor 把 CPU
+  保持在 1.416 GHz；GPU 显示启动时 `homectl` 会把所有 cpufreq policy 设为
+  `performance`（日志 `[power] CPU governor: performance`）。退出时会恢复先前的
+  governor；`HOMECTL_CPU_PERF=0` 可以禁用此行为。
+- **性能取舍**：GPU 模式下实时 backdrop blur 完全关闭——NanoVG 的模糊实现在默认帧缓冲
+  上做 `glCopyTexSubImage2D` 回读，RK3566 的 tile-based Mali 驱动会返回未完成的 tile，
+  表现为屏幕最左缘发糊、中间出现分块竖缝（软件渲染的 x86 没有这个问题）。GPU 的玻璃
+  层因此只做半透明染色 + 1px 亮边（透明玻璃观感）。`HOMECTL_BLUR=on`
+  可以打开实时模糊用于诊断（会复现上述驱动瑕疵）。软件 framebuffer 构建仍使用原来
+  的实时模糊半径。
+- **诊断**：`HOMECTL_GPU_STATS=1` 每秒打印 GPU 帧率，`HOMECTL_GPU_TRACE=1` 打印每帧间隔。
+  两者默认关闭，不影响正常运行。
+- **自检与 FPS HUD**：运行中可以从 adb 写控制文件触发确定性翻页自检：
+  `adb shell 'echo on > /tmp/homectl.selftest'`。自检从第一页以 1 页/秒匀速滚到最后一页
+  再返回，循环执行；页面右上角会叠一个 `FPS xx.x` 框，同时每秒把
+  `[selftest] fps=...` 写入 `/tmp/homectl.log`。命令文件读取后会被删除；
+  `echo off > /tmp/homectl.selftest` 停止，`echo toggle` 切换。自检期间会忽略鼠标/触摸
+  输入，方便排除网页输入干扰；网页投屏可以继续开着对比。自检激活后会先丢弃约 1 秒的
+  模式切换开销再开始统计。`next`、`prev`、`page 3` 会退出自检并手动导航。
+- **GPU 帧节奏**：默认 `fast` 以 DRM 上一次换帧时间为基准，在下一次换帧前约四分之一
+  周期启动下一帧的 CPU 工作（60 Hz 屏目标 60 FPS）。`adb shell 'echo smooth > /tmp/homectl.selftest'`
+  改为每两周期一帧（目标 30 FPS）；`raw` 恢复 LVGL 原始定时。命令不改变自检开关。
+  GPU HUD 统计 DRM page flip 完成事件，软件版仍统计 `RENDER_READY`，均不是 Web 帧率。
+  `[drm]` 日志的 `gaps` 表示相邻两次换帧间隔的刷新周期数；稳定档应以 `2` 为主，
+  `3` 和 `4+` 表示更长的停顿。统计连续翻页时跳过启停和换档窗口。
+  DRM 观测依赖 LVGL EGL 驱动的 libdrm v2 回调，升级驱动后需复核 `[drm]` 计数。
+  `adb shell 'tail -300 /tmp/homectl.log' | python3 scripts/frame_stats.py` 汇总最近同档位的换帧间隔。
+- **GPU 复用**：`HOMECTL_MASKS=2`（默认）复用单色文字和小型圆角填充、边框的 A8 覆盖率，
+  `1` 只复用文字，`0` 使用原生 NanoVG 路径。缓存只存形状，不存页面、位置、颜色或透明度。
+  `[masks]` 按统计窗口输出复用绘制次数和新建纹理数。升级 LVGL 后应检查私有字形接口和
+  NanoVG 链接包装是否兼容。打印机页的 JPEG 在媒体线程解码，UI 仅取最新帧；更新时要同时
+  部署主程序和打印机插件。
+
+GPU 显示需要板端 `libmali` 及其 `libEGL.so.1` / `libGLESv2.so.2`、`libdrm.so.2`、
+`libgbm.so.1`；网页镜像需要 `librga.so.2`。缺少 RGA 时物理面板仍可正常使用，网页端会
+提示没有视频。`HOMECTL_GPU_STATS` / `HOMECTL_GPU_TRACE` 以及 `HOMECTL_BLUR` 都是运行时
+环境变量，不需要重新编译；`HOMECTL_MIRROR_SCALE`（25-100）和 `HOMECTL_MIRROR_MS`
+（100-60000，单位毫秒）同样在启动时读取；`HOMECTL_CPU_PERF=0` 可关闭 CPU 调频提升。
+
+构建镜像在克隆 LVGL 后会应用 `docker/patches/lvgl-egl-no-msaa.patch`，让 NanoVG 选择
+不带 4×MSAA 的 EGL 配置；RK3566 上整页 NanoVG 重绘是填充率瓶颈，这能显著减少 GPU 开销。
 
 ## 工程结构（分层）
 
@@ -162,13 +241,16 @@ src/config/                 host 配置：
 src/plugin/                 ★ 插件体系（接口 + 宿主 + ABI）：
   plugin_api.h                ★ 插件 ABI（v1）：hc_host_api_t / hc_plugin_t / hc_plugin_entry
   plugin_host.{c,h}           扫描 plugins、解析清单/配置/样式、dlopen/dlclose、管理接口
-src/hal/                    screen(帧缓冲+lvgl display)、input(触摸)、fs(路径 + 资源写入)、
-                            audio(录音/VAD/唤醒词边界；audio_hw_mock.c 模拟，audio_hw_arm.c 硬件/KWS 模板)
+src/hal/                    screen(软件帧缓冲 / GPU DRM+NanoVG)、input(触摸)、fs(路径 + 资源写入)、
+                            power(CPU 调频提升)、audio(录音/VAD/唤醒词边界；audio_hw_mock.c 模拟，
+                            audio_hw_arm.c 硬件/KWS 模板)
 src/output/                 可选的屏幕输出：none / web/*
   web/web.c                   投屏 websocket + 静态文件 + 白名单校验
   web/api.c                   JSON 管理接口（/api/*）
+  web/gpu_mirror.c            GPU 模式：RGA 从 DRM 扫描输出取帧、旋转、转 RGB565
 src/ai/                     助手服务层：ai_state（状态机）、ai_voice（唤醒→录音→WAV→/listen）、
-                            ai_client（bridge 客户端：/ask /listen /weather）
+                            ai_client（bridge 客户端：/ask /listen /weather）、
+                            ha_client（HA 实体缓存 + 开关控制队列）
 src/ui/core/                与页面无关的 UI 基建：
   ui_params.h                 ★ 全部 UI 参数（尺寸比例/毛玻璃参数/圆角/间距/字体/颜色）
   theme.{c,h}                 把 ui_params.h 换算成 CFG 像素 token，安装 lvgl 主题
@@ -177,20 +259,27 @@ src/ui/core/                与页面无关的 UI 基建：
   widgets.{c,h}               label/row/col/button_ex/icon_button/bar/dot/card/panel/slider/switch
   sheet.{c,h}                 模态弹窗（毛玻璃面板）
   page.h                      ui_page_t 页面描述（title/subtitle/image/build/ctx）
-  deck.{c,h}                  ★ 卡片堆叠：满屏当前页，拖动时才出现卡片视图/相邻卡片/底部条
+  deck.{c,h}                  ★ 页面滑动：玻璃底板缩放 + 内容卡 transform，全程实时绘制
   status_bar.{c,h}            顶部状态栏（时间 / wifi / 电量，毛玻璃）
+  hud.{c,h}                   自检触发文件 + 右上角 FPS HUD
   shell.{c,h}                 ui_shell_init：theme + background + deck + status bar
   ui.h                        页面只需要 include 这一个
 src/ui/pages/<name>/        内置页面的实现（编译成插件 .so，不链进主程序）：
   printer/                    3D 打印机：plugin_printer.c + printer_page.c + printer_sheets.c
   ai/                         AI 助手：plugin_ai.c + ai_page.c + ai_pet.c + ai_weather.c
+  home/                       智能家居：plugin_home.c + home_page.c
 config/config.json          host 主配置
 config/ai.json              AI 配置：唤醒词 / bridge / 天气地址 / mock / llm / asr / tts / ha
                             （含密钥，gitignore；首次运行自动生成，模板见 ai.example.json）
+config/printer.json         直连打印机的 ip / serial / access_code（gitignore；模板见
+                            printer.example.json）
 config/prompts/*.md         提示词：Agent.md（人设与规则）、User.md（用户信息），自动发现
-docs/pet.md                 AI 宠物形象制作流程记录（dsh-pet）
+docs/pet.md                 像素宠物状态/换图流程 + dsh-pet 动画制作记录
+docs/power-saving-plan.md   省电方案（CPU/GPU/屏幕/主循环，尚未实施）
 plugins/@owner/name/        插件目录（见下）
-services/bridge/bridge.py   小禾 bridge（家里服务器，Python 标准库）
+services/bridge/bridge.py   小禾 bridge（AI 仍标准库）
+services/bridge/printer.py  Bambu LAN 直连服务（paho-mqtt + Pillow，见 bridge/requirements.txt）
+third_party/librga/         librga 1.3.1 C API 头文件（Apache-2.0；运行时 dlopen）
 web/index.html              投屏客户端；web/admin.html 管理后台
 ```
 
@@ -214,6 +303,20 @@ web/index.html              投屏客户端；web/admin.html 管理后台
 | `UI_FONT_*_RATIO` | 字体大小比例（占 min(w,h)） |
 | `UI_COLOR_*` | 调色板（背景/文字/强调/危险/玻璃色） |
 | `UI_PRINTER_*` / `UI_AI_*` | 各页面自己的布局 token |
+| `UI_CARD_ACTIVE_*` / `UI_GLOW_*` | 整卡激活态与开关/滑块按下光晕 |
+| `UI_PRINTER_DPAD_*` | 遥控器 D-pad 圆盘与按键尺寸 |
+| `UI_HOME_ORB_RATIO` / `UI_ICON_WELL_RATIO` | 智能家居电源圆标与页面快捷图标尺寸 |
+| `UI_HOME_LIGHT_SLIDER_H_RATIO` | 智能家居亮度/色温滑块的视觉高度 |
+
+共享控件也提供状态化样式：`ui_card()` 返回的卡片加上 `LV_STATE_CHECKED`
+（`ui_card_set_active()`）会出现 accent/玻璃混色和细边框。智能家居的整张卡片
+就是按钮：页面把透明布局层设为不可点击，在卡片事件里用移动阈值区分轻点与横向翻页，
+所以既能整卡切换，又不会抢 deck 的滑动手势。`ui_button_ex()` 统一为低对比圆角矩形，
+accent 只用于主按钮和选中态，不做大面积渐变/发光；`ui_icon_button()` 使用圆形图标槽。
+视觉规则仍集中由 C 代码 + token/helper 管理，
+不是 DOM/CSS；Home Assistant 的 Mushroom/card-mod YAML 不能直接加载到本项目的 LVGL
+界面里，但同样的“毛玻璃 + 状态光晕 + 粗滑块 + 可自定义 token”效果可以用这里的
+`CFG.*` 参数和控件 helper 实现。
 
 ## 三层渲染（壁纸 / 显示 / 控件）
 
@@ -223,13 +326,17 @@ web/index.html              投屏客户端；web/admin.html 管理后台
 层 3  卡片内控件          毛玻璃：更浅的染色 + 更小的模糊半径
 ```
 
-- 每个玻璃表面用 lvgl 的 `blur_backdrop`（真实背景模糊）+ 半透明 `bg_opa` +
-  细节描边独立渲染：**两个玻璃卡片重叠时，上层再模糊/染色一次，效果自然叠加**，
-  拖动卡片时能看到透明度和模糊的层次。
+- 每个玻璃表面用 lvgl 的半透明 `bg_opa` + 1px 亮边（`rgba(255,255,255,…)` 描边）渲染，
+  背后是实时壁纸（GPU 模式没有模糊，只是压暗 + 染色），不透明度很低也能读出通透层次。
+  开关选中态和滑块按下时用同色 shadow 做小范围光晕（`UI_GLOW_RATIO` / `UI_GLOW_OPA`）。
 - 每张卡片分成两个对象：**玻璃底板（plate）** 是屏幕层里不缩放的普通矩形，只随 deck
-  缩放改 `size/pos/radius`，所以任何缩放比例下 lvgl 都能对它做真实的背景模糊；上层
-  **内容卡片** 背景透明、只负责 `transform_scale` 缩放内容。拖动时卡片也是毛玻璃。
-  卡片内的控件是第三层玻璃，叠在卡片之上再次模糊/染色。
+  缩放改 `size/pos/radius`；上层 **内容卡片** 背景透明、只负责 `transform_scale` 缩放
+  内容。启用背景模糊的构建里 plate 直接模糊真实背景；GPU 构建因为驱动瑕疵关闭模糊，
+  焦点卡在缩放时会额外放一张屏幕对齐的壁纸图（叠加压暗遮罩与玻璃染色），让卡片只透出
+  壁纸、不透过后面那张页面卡。卡片内的控件是第三层玻璃，叠在卡片之上再次染色。
+- **GPU 模式的默认值**：`aarch64` GPU 构建关闭实时 `blur_display` / `blur_widget`
+  （见上文驱动瑕疵），玻璃层只做染色 + 1px 亮边；焦点卡的壁纸底板让拖动时与展开状态
+  的玻璃观感一致。`HOMECTL_BLUR=on` 打开实时模糊诊断，软件fb 构建的默认值不变。
 - 壁纸加载：启动/上传后把 jpg（tjpgd）解码成 RGB888，或 png（lvgl 自带 lodepng 解码成
   ARGB8888 并把 RGBA 换成 lvgl 的 BGRA），整张缓存；按 `LV_IMAGE_ALIGN_COVER` 居中铺满屏幕
   （等比缩放，不拉伸变形，超出裁掉）。
@@ -349,7 +456,8 @@ lvgl 线程依次执行：关闭弹窗 → 拆除页面控件 → 调用旧插�
   - `ON`（`-DHOMECTL_AUDIO_HW=ON`，宏值 1）：编进 `audio_hw_arm.c`，把 5 个函数换成真机
     麦克风采集 + 本地 KWS（如 sherpa-onnx，唤醒词来自 `config/ai.json` 的 `wake_word`）。
     VAD、WAV、HTTP、状态机都不用改。
-- **bridge**：`services/bridge/bridge.py`（`config/ai.json` 每个请求自动热加载，环境变量兜底）：
+- **bridge**：`services/bridge/bridge.py`（`config/ai.json` 每个请求自动热加载，环境变量兜底）；
+  `services/bridge/printer.py` 负责打印机 LAN 直连（状态/控制/相机/3D 预览）：
   - 大模型：`llm.base_url` / `llm.model` / `llm.api_key`；系统提示词 = `config/prompts/Agent.md`
     + `User.md` + 工具/实体说明；工具调用仍走 Home Assistant；
   - ASR：`asr.url` / `asr.model` / `asr.api_key`（`POST /listen` 上传 WAV 转文字）；
@@ -374,8 +482,10 @@ AI 与大模型、提示词、宠物形象都归属 **AI 助手卡片**（`#/plu
   数组/对象 → 递归分组或 JSON 文本域；
 - 之后插件 `config.json` / `style.json` 或 `config/ai.json` 里**加新字段会自动出现在后台**；
   `config/prompts/` 里新增 `.md` 文件也会自动出现编辑框；
-- 插件页另有「宠物形象」上传（仅 AI 助手）：写入插件目录 `pet.png` 并更新 `config.json` 的
-  `pet` 字段，面板用图片替代矢量宠物（制作流程记录见 `docs/pet.md`）。
+- 插件页另有「宠物形象」上传（仅 AI 助手）：按状态分别写入插件目录
+  `pet*.png` 并更新 `config.json` 的 `pet` / `pet_blink` / `pet_greet` /
+  `pet_listening` / `pet_thinking` / `pet_speaking` 字段；缺状态图回退待机，待机也没有
+  时回退矢量小机器人（制作流程见 `docs/pet.md`）。
 
 ## 管理后台（左侧 options 栏）
 
@@ -426,8 +536,8 @@ AI 与大模型、提示词、宠物形象都归属 **AI 助手卡片**（`#/plu
 ```
 config/config.json                         host 主配置
 plugins/@gagapony/3d-printer/plugin.json   插件清单（id / name / version / type / description）
-plugins/@gagapony/3d-printer/config.json   插件配置（title / subtitle，image 类型加 image）
-plugins/@gagapony/home-dashboard/card.png  插件资源
+plugins/@gagapony/3d-printer/config.json   插件配置（标题 / 副标题 / IP / SN / 机型）
+plugins/@gagapony/router/card.png           图片插件的资源示例
 ```
 
 **目录命名**：`plugins/@owner/name/`（npm scoped package 风格，如 `@gagapony/3d-printer`）。
@@ -459,8 +569,7 @@ host 配置示例（首次运行不存在时会自动生成）：
 
 | type | 说明 |
 |------|------|
-| `builtin:printer` | 内置 3D 打印机页面（`src/ui/pages/printer/`） |
-| `builtin:ai` | 内置 AI 助手页面（`src/ui/pages/ai/`） |
+| `native` | 原生插件：`impl` 指定模块基名，宿主加载 `page-<arch>.so`（打印机、AI 助手、智能家居） |
 | `image` | 纯配置卡片：`config.json` 里 `image` 指 `card.png`，任意 JPG/PNG |
 
 插件目录可以没有 `config.json`（默认 title=name），但 `image` 类型必须有图片。
@@ -501,7 +610,7 @@ docker compose exec dev ./build.sh noweb    # 宿主架构 + -DHOMECTL_WITH_WEB=
 docker compose exec dev ./build/noweb/homectl --selftest
 ```
 
-运行期选择：`--display web|none`（`HOMECTL_DISPLAY`），`--port 0` 等同关闭。
+运行期选择：`--display fb,web`（`HOMECTL_DISPLAY`，输出名可逗号组合），`--port 0` 等同关闭。
 
 `noweb` 是宿主架构的解耦检查，不是发布目标；`./build.sh selftest` 默认也会把 no-web
 版本编译并跑一遍，防止耦合偷偷长回来。
@@ -511,9 +620,34 @@ docker compose exec dev ./build/noweb/homectl --selftest
 `type=1 | u16 x | u16 y | u8 pressed`。最多同时 4 个观众（多个标签页/平板），
   同一帧广播给所有人；跟不上的观众会被断开，自己在 0.8 秒后重连。
 
+GPU 模式下服务端改为用 RGA 从扫描输出取帧，按画面变化发送整帧（2 fps 采样），
+浏览器看到的仍是逻辑分辨率（当前面板 720×1280 时为 1280×720）的 RGB565 画面，触摸坐标也按逻辑 UI 发送。
+
+## 真机显示（rk3566）
+
+GPU 构建（`HOMECTL_GPU=ON`，aarch64 主机上默认开启）里，`--display fb` 由 Mali GPU
+和 LVGL Linux DRM/EGL/NanoVG 直接驱动面板；`fb` 输出本身只作占位。面板物理
+720x1280，UI 用 1280x720 逻辑分辨率横屏渲染，自动采用 90° 顺时针旋转（逻辑顶边
+落到面板右侧）。`--fb-rotate` 仍可显式指定 0/90/180/270。`--no-gpu` 或非 GPU 构建
+才走原来的软件路径：LVGL 用 RGB565 帧缓冲渲染，按脏区域转换成 XRGB8888 后写入
+Linux framebuffer（`/dev/fb0`，`lseek + write`，不用 mmap——旧的 4.19 内核的 fbdev
+mmap 在 `drm_gem_mmap_obj` 会触发空指针 oops）：
+
+```bash
+./build.sh aarch64
+./build/aarch64/homectl --display fb --w 1280 --h 720 --port 0
+```
+
+`--port 0` 关掉网页输出；`--fb-device PATH` 只在软件路径下生效（默认 `/dev/fb0`）；
+`--fb-rotate 0|90|180|270` 显式指定顺时针旋转角度（省略时按尺寸自动判断，屏幕
+顶边在另一侧时用 `--fb-rotate 270`）。屏幕和网页可以同时开：
+`--display fb,web --port 10800`，网页里的触摸会驱动同一个 LVGL 实例，所以物理屏
+也会跟着动。GPU 模式下的网页镜像实现见上面的「RK3566：Mali GPU 显示和 RGA 网页镜像」。
+
 ## 屏幕尺寸全部参数化
 
-没有写死像素，全部由 `w/h` 按比例算，集中在 `src/ui/ui.c: ui_cfg_init()`：
+没有写死像素，全部由 `w/h` 按比例算，集中在 `src/ui/core/theme.c: tokens_init()`
+（比例常量在 `src/ui/core/ui_params.h`）：
 
 | 参数 | 取值 | 说明 |
 |------|------|------|
@@ -536,7 +670,7 @@ docker compose exec dev ./build.sh run --w 480  --h 800
 ```
 ├ AI 助手                                          小禾小禾  ⚙ ┤
 │ ┌ 晴 24°C            杭州 / 东南风 2 级 ┐ ┌──────────────┐ │
-│ │ 明天 26° / 17°             湿度 48%  │ │   小宠物      │ │
+│ │ 明天 26° / 17°             湿度 48%  │ │  像素小禾      │ │
 │ └──────────────────────────────────────┘ │  (待机/聆听/  │ │
 │ ┌ 17:56                    12月14日 周一 ┐ │   思考/说话)  │ │
 │ │ 下午好                                │ │  💬 回答气泡  │ │
@@ -545,7 +679,8 @@ docker compose exec dev ./build.sh run --w 480  --h 800
 └────────────────────────────────────────────────────────────┘
 ```
 
-- 左列：天气卡 + 大时钟卡（问候语随时段变化）；右列：矢量小宠物（`ai_pet.c`，眨眼/
+- 左列：天气卡 + 大时钟卡（问候语随时段变化）；右列：像素小宠物（`ai_pet.c` 默认用
+  `pet*.png` 切换待机/眨眼/点我/聆听/思考/回答，没有图片时回退到矢量小机器人：眨眼/
   聆听竖眼/思考眯眼/说话张嘴）+ 回答气泡；底部：唤醒语音条，颜色跟随状态。
 - 状态机在 `src/ai/ai_state`，页面只订阅；`ai/ai_client` 负责问 bridge。
 - **仿真里点宠物 = 说了一句「小禾小禾…」**（顺序轮流用 3 个示例问题：打印剩余时间、
@@ -564,7 +699,7 @@ curl -s localhost:8787/ask -H 'Content-Type: application/json' \
      -d '{"text":"小禾小禾，还有多久打印完"}'
 ```
 
-- 真环境：`HA_URL` + `HA_TOKEN`（米家、打印机都在 HA 里，只接一个 HA 适配器）、
+- 真环境：`HA_URL` + `HA_TOKEN`（智能家居走 HA）、`config/printer.json`（打印机直连）、
   `DEEPSEEK_API_KEY`（tool-calling 兜底）、`ASR_URL`/`ASR_KEY`（`/listen` 转写）。
 - 意图路由：**热词规则优先**（打印剩余时间读 `sensor.*剩余/进度*`；开关设备按实体名
   模糊匹配 → `POST /api/services/<domain>/<turn_on|turn_off>`），匹配不到才把实体表
@@ -602,31 +737,106 @@ curl -s localhost:8787/ask -H 'Content-Type: application/json' \
 **第 2 页（3D 打印机）** 是控件绘制，布局移植自
 [KSDIY-F101](https://github.com/Kevincoooool/KSDIY-F101) 的 Bambu 面板
 （`Pages/Home/HomeView.c` 横屏布局 + `Pages/Print` + `Pages/Control`，Apache-2.0，
-抬头有注明）：
+抬头有注明）。打印机走**局域网直连**，不经过 Home Assistant；HA 只负责第 3 页的
+智能家居：
 
-```
-┌ X1 Carbon      ┐ ┌ 当前打印 ................. [实时监控] ┐
-│ ● 在线  打印中  │ │ [缩略图] benchy_v2.3mf              │
-│   打印机图      │ │          42%            剩余 3h 12m │
-│ 01P00A1234...  │ │          [============------]       │
-│ [局域网 / mqtts]│ │          第 84 / 210 层 / PLA 灰    │
-└────────────────┘ ├ 喷头 210°C ┬ 热床 60°C ┬ 腔体 35°C ┤
-                   └ 相机 存储 控制 耗材 设置 ───────────┘
+```text
+┌ P1S  ● 在线 已完成 ┐ ┌ 当前任务 ................. [任务详情] ┐
+│ ┌ 相机 320x180 ┐  │ │ [3D 预览图] MSkadis_200(2)_Full_Hole_R │
+│ │  P1S 打印仓  │  │ │              100%        剩余 0 分钟 │
+│ └──────────────┘  │ │              [====================]  │
+│ 01P00A451100502    │ │              第 25 / 25 层 - PETG    │
+│ LAN 192.168.7.183  │ ├ 喷头 24°C / 0°C ┬ 热床 22°C / 0°C    │
+│ [局域网直连]        │ └ AMS 23°C ───────────────────────────┘
+└────────────────────┘ └ 任务  控制  设置 ───────────────────┘
 ```
 
-- 数据目前是静态演示值，还没接打印机；点击已经通了：**控制** → 暂停/继续/取消 +
-  速度档（静音/标准/运动/狂暴）会改页面状态；**实时监控**/缩略图 → 打印参数；
-  **局域网 / mqtts** → 连接信息（地址/SN/机型/固件）；标题/副标题在后台「插件配置」里改。
-- 机型插画位目前是占位图标（KSDIY 的机型 PNG 头文件不在它的公开快照里），
-  有图后丢进 `assets/` 用 `lv_image` 替换 `page_printer.c` 里的 `pic` 即可。
-- 颜色用的是本项目的主题色（蓝）；要换成 KSDIY 的绿，在 `ui_cfg_init()` 里把
-  `accent` 改成 `0x00AE42`、`card_bg` 改成 `0x232323` 就行。
+- 直连配置在 `config/printer.json`（`.gitignore` 忽略）：`ip`、`serial`、
+  `access_code`、`model`。访问码只存这里，不进入面板、Git 或日志；模板是
+  `config/printer.example.json`。插件自己的 `config.json` 里的 `ip`/`model`/`serial`
+  仅作显示兜底，直连状态返回后会覆盖；旧的 `entity_prefix` 已移除，智能家居页面
+  的 `home-dashboard/config.json` 仍保留自己的 `exclude_prefix`。
+- bridge 使用 MQTT/TLS `8883`（`bblp` + 访问码）读状态和发命令，相机 TLS `6000`
+  取 JPEG 帧，隐式 FTPS `990` 取当前任务的 `.3mf`。状态每 1 秒轮询；相机约 1 秒
+  一帧（后台持续接收、面板请求时才缩放转发）；3D 预览约 4 秒检查一次，只在封面
+  变化时重绘。图片按 320×180 或 480×270 请求，bridge 用 Pillow 缩放。
+- 左上相机是打印机自己的仓内相机，不是 HA 的 `camera` 实体；任务卡缩略图是当前
+  任务 `.3mf` 里的 `Metadata/plate_N.png`，由 bridge 通过 FTPS 查找/下载并提取。
+  当前用的是 P1S 的 `cache/MSkadis_200(2)_Full_Hole_R.3mf` 的 plate 8 预览。
+- 主卡片显示在线、打印状态、任务名、进度、剩余时间、当前/总层数、耗材、喷嘴/热床/
+  AMS 温度。**任务详情**显示文件、进度、剩余、层数、打印盘、耗材、速度档和温度；
+  **设置**显示连接方式、IP、SN、机型、控制前提、访问码位置、MQTT/FTPS/相机端口。
+- AI 助手的打印机快问快答（还剩多久、打印机灯、暂停/继续/停止）也优先走直接 LAN
+  服务；智能家居灯光/空调/音箱仍走 HA。完整 LLM 工具链仍以 HA 实体为主。
+- **控制**页（纵向滚动）包含参考项目的核心控制：暂停/继续、停止、自动调平，
+  速度档（静音/标准/运动/狂暴），0.1/1/10 mm 步长 X/Y/Z 点动，退料/进料 10 mm，
+  喷头刻度与 180/200/220/240 预设，热床 40/60/80/100 预设和 ±5°C，以及模型/辅助/机箱
+  风扇百分比（P1S 只显示模型风扇）。按钮按当前状态自动禁用，例如打印中不能点动，
+  喷嘴低于 170°C 不能挤出。移动区做成遥控器式 D-pad：上/下对应 Y±，左/右对应 X±，
+  中间 `OK` 回零，步长、Z± 和挤出在右侧；卡片分组承载其余操作。
+- **控制命令需要打印机开启 LAN Only + 开发者模式**。当前固件会对第三方 LAN 的
+  `print.*` 命令校验签名；未开启时暂停/移动/温度/速度/风扇会被打印机拒绝
+  （`err_code 84033543`），控制页顶部会显示这条提示。相机、3D 预览、状态和灯光
+  `system.ledctrl` 不受此限制。开启步骤见
+  [Bambu Lab 官方说明](https://wiki.bambulab.com/en/knowledge-sharing/enable-developer-mode)；
+  开发者模式会断开 Bambu Cloud/远程访问，这是固件行为。
+- 停止/暂停/继续在无活动任务时会被桥拒绝；所有指令都在 bridge 校验状态后发送，
+  面板只把 `printer_client` 的 JSON 命令排队，不直接说 MQTT。bridge 会把打印机的
+  ack/err_code 合并到 `/printer/state` 的 `last_result`/`last_error`。
+- 还需要说明的限制：参考项目的**文件浏览器/开始打印/删除/上传**、AMS 烘干/换料、
+  固件管理、延时摄影/录像等还没有移植到这张卡片；相机是约 1 秒一帧的刷新画面，
+  不是硬件解码的连续视频流。
+- 面板的打印机状态和图片都不再调用 `/ha/states`、`/ha/execute`、`/ha/image`；这些
+  HA 接口仍保留给智能家居卡片和 AI 助手。实现见 `src/ai/printer_client.c`、
+  `src/ui/pages/printer/printer_page.c`、`printer_sheets.c` 和
+  `services/bridge/printer.py`。
+
+**第 3 页（智能家居）** 是原生插件（不再是静态图片），按配置的域动态列出设备：
+
+```text
+┌ 智能家居                                  灯光 / 空调 / 开关 ┐
+│ Home Assistant                                  40 个设备实体 │
+│ 灯光                                                     6 │
+│ [小夜灯 灯 亮度 ── 色温 ──]  [情景Mesh色温灯 52% / 3688K]    │
+│ [PonyRoute 指示灯 ●] [rn01_minet 指示灯 ●] [Xiaomi_EFC3 不可用] │
+│ 空调                                                       │
+│ [卧室小米空调 不可用] [空调插座 空调 ○]                         │
+│ 音箱 / 播放器                                               │
+│ [小爱音箱Play 待机 ○]                                       │
+│ 开关（向下滚动）                                             │
+└────────────────────────────────────────────────────────────┘
+```
+
+- 默认配置 `domains: light,climate,media_player,cover,fan,lock,switch`，
+  `exclude_prefix: p1s_01p00a451100502` 把打印机自己的灯/开关留在打印机卡片；
+  当前得到 40 个设备实体。`plugins/@gagapony/home-dashboard/config.json` 可以改这两个
+  字段来调整列表。
+- 每个实体是毛玻璃 tile，整张卡片就是按钮（不再有系统 toggle 或卡片内的横条按钮）：
+  左侧是大号圆形电源图标，右侧是名称和状态；`light` / `switch` / `climate` /
+  `media_player` 等都能走 HA 的 `turn_on` / `turn_off`。可用实体开启时，整张卡片、
+  圆形图标切到 accent 态，不可用实体显示为灰色且禁用。轻点卡片切换状态；`ui_deck`
+  横向翻页仍然有效（卡片内记录按下点到释放点的位移，超过阈值就按滑动处理，不触发点击）。
+  列表纵向滚动；状态每 3 秒刷新，点击后连续强制刷新几次，避免 HA 状态延迟造成的回跳。
+- 支持亮度/色温的灯会显示成一张大卡片：头部是电源圆标、名称和状态，下面是轨道内缩的
+  加粗亮度滑块和色温滑块，保证 0%/100% 的旋钮也不会被卡片圆角裁掉。数据
+  来自 bridge `/ha/states` 里的 `supported_color_modes` / `brightness` /
+  `color_temp_kelvin` / `min_color_temp_kelvin` / `max_color_temp_kelvin`；滑块松手后
+  调用 HA 的 `set_brightness` / `set_color_temp`（bridge 把色温写成
+  `light.turn_on` 的 `color_temp_kelvin`）。名称里带“指示灯”的灯即使 HA 报了亮度也
+  保持紧凑 tile，避免把灯带指示灯都做成大卡片。
+- 分类标题会显示数量（灯光 / 空调 / 开关…）；可调光灯的大卡片排在同分类前面，其余
+  仍是三列紧凑 tile。首页只显示设备域，不把 238 个 sensor/binary_sensor 全堆到卡片里；
+  需要看传感器时在 AI 助手或后台按实体 ID 查询。当前空调只做了开关，温度/模式/风量
+  调节尚未做。
 
 ## 字体
 
 默认 lvgl 自带 `SourceHanSansSC` 子集（字形不全）。有 TTF 时（`HOMECTL_FONT`，
 或 `/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf`）按屏幕比例渲染任意
-中文，拉丁/数字用 montserrat 兜底。量产建议用 `lv_font_conv` 只嵌用到的字。
+中文，拉丁/数字用 montserrat 兜底。AI 助手的大时钟使用 Monaspace Neon，字体文件为
+`assets/MonaspaceNeonFrozen-Regular.ttf`（SIL OFL，许可文本在
+`assets/Monaspace-OFL.txt`）；`HOMECTL_FONT_MONO` 可覆盖这个字体或回退到普通字体。
+量产建议用 `lv_font_conv` 只嵌用到的字。
 
 ## 验证
 
@@ -659,9 +869,8 @@ cd homectl-0.1.0-linux-aarch64 && ./homectl
 - 帧率不封顶：动画期间 800x480 约 20MB/s，局域网够，2.4G Wi-Fi 会卡；要上公网再加
   fps 上限或 JPEG。
 - 单点触控；最多 4 个观众（超出时回收最早的连接）。
-- 真机：把 `hal/screen.c` 换成 DRM/fbdev/SPI 屏驱动，`hal/input.c` 换成触摸驱动，
-  `--display none` 就行，UI 不用动。
+- 真机显示已可通过 `--display fb --w 1280 --h 720` 输出到 `/dev/fb0`（见上）；
+  触摸驱动还没接，`hal/input.c` 目前只接受网页投屏/模拟输入。
 - 页面图片运行时解码（方便迭代）；真机上建议预转 RGB565 二进制省 CPU 和内存。
-- 页面内容、HA/米家/打印机数据接入都还没做（AI 页已接 bridge 演示链路）。
 - 毛玻璃是软件渲染：静态界面很省，但拖动大动画时 800x480 会吃满一个核（x86_64 仿真
   数据；真机 ARM 会更慢，必要时把 `UI_DISPLAY_BLUR` / `UI_WIDGET_BLUR` 调小或关掉）。

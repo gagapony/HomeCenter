@@ -1,13 +1,14 @@
 #include "ui/core/status_bar.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 #include "ui/core/glass.h"
 #include "ui/core/ui.h"
 #include "ui/core/ui_params.h"
 
-static lv_obj_t *lbl_time, *lbl_wifi, *lbl_charge, *lbl_batt, *lbl_pct;
+static lv_obj_t *bar, *lbl_time, *lbl_wifi, *lbl_charge, *lbl_batt, *lbl_pct;
 
 static lv_obj_t *mini_row(lv_obj_t *parent, int gap)
 {
@@ -30,7 +31,10 @@ static void clock_tick(lv_timer_t *t)
     time_t now = time(NULL);
     struct tm tm_;
     localtime_r(&now, &tm_);
-    lv_label_set_text_fmt(lbl_time, "%02d:%02d", tm_.tm_hour, tm_.tm_min);
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%02d:%02d", tm_.tm_hour, tm_.tm_min);
+    const char *cur = lv_label_get_text(lbl_time);
+    if (!cur || strcmp(cur, buf)) lv_label_set_text(lbl_time, buf);
 }
 
 static const char *battery_icon(int pct)
@@ -61,7 +65,7 @@ void status_bar_set_wifi(bool connected)
 
 void status_bar_build(void)
 {
-    lv_obj_t *bar = lv_obj_create(lv_layer_top());
+    bar = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(bar);
     lv_obj_set_size(bar, CFG.w, CFG.bar_h);
     lv_obj_set_pos(bar, 0, 0);
@@ -88,4 +92,14 @@ void status_bar_build(void)
 
     status_bar_set_battery(78, false);
     status_bar_set_wifi(true);
+}
+
+lv_obj_t *status_bar_obj(void)
+{
+    return bar;
+}
+
+void status_bar_set_visible(bool visible)
+{
+    if (bar) lv_obj_set_hidden(bar, !visible);
 }

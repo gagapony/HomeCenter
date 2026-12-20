@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "hal/fs.h"
+#include "hal/screen.h"
 #include "ui/core/ui_params.h"
 
 ui_cfg_t CFG;
@@ -47,6 +48,26 @@ static lv_font_t *load_font(int px)
             f->fallback = latin_fallback(px);
             return f;
         }
+    }
+    return NULL;
+}
+
+static lv_font_t *load_mono_font(int px)
+{
+    const char *env = getenv("HOMECTL_FONT_MONO");
+    static const char *const candidates[] = {
+        "assets/MonaspaceNeonFrozen-Regular.ttf",
+        "assets/MonaspaceNeon-Regular.ttf",
+        "MonaspaceNeonFrozen-Regular.ttf",
+        "MonaspaceNeon-Regular.ttf",
+    };
+    char lvpath[512];
+    for (unsigned i = 0; i <= sizeof(candidates) / sizeof(candidates[0]); i++) {
+        const char *path = i == 0 ? env : candidates[i - 1];
+        if (!path || !*path || !fs_exists(path)) continue;
+        fs_lv_path(path, lvpath, sizeof(lvpath));
+        lv_font_t *f = lv_tiny_ttf_create_file(lvpath, px);
+        if (f) return f;
     }
     return NULL;
 }
@@ -110,8 +131,32 @@ static void tokens_init(int w, int h)
     CFG.opa_display = UI_DISPLAY_OPA;
     CFG.opa_widget = UI_WIDGET_OPA;
     CFG.opa_border = UI_DISPLAY_BORDER_OPA;
-    CFG.blur_display = UI_DISPLAY_BLUR;
-    CFG.blur_widget = UI_WIDGET_BLUR;
+    /* Live backdrop blur is off on the GPU: NanoVG's blur reads back the
+     * default framebuffer mid frame and the tile-based Mali driver returns
+     * unfinished tiles (left-edge smear, tile seams).  The frosted look
+     * comes from the pre-blurred wallpaper (background.c), so both glass
+     * layers stay plain translucency.  HOMECTL_BLUR=on forces the live blur
+     * back on for diagnostics. */
+    CFG.blur_display = 0;
+    CFG.blur_widget = 0;
+    if (!screen_uses_gpu()) {
+        CFG.blur_display = UI_DISPLAY_BLUR;
+        CFG.blur_widget = UI_WIDGET_BLUR;
+    }
+    const char *blur = getenv("HOMECTL_BLUR");
+    if (blur) {
+        if (!strcmp(blur, "on") || !strcmp(blur, "all")) {
+            CFG.blur_display = UI_DISPLAY_BLUR;
+            CFG.blur_widget = UI_WIDGET_BLUR;
+        } else if (!strcmp(blur, "off") || !strcmp(blur, "both")) {
+            CFG.blur_display = 0;
+            CFG.blur_widget = 0;
+        } else if (!strcmp(blur, "display")) {
+            CFG.blur_display = 0;
+        } else if (!strcmp(blur, "widget")) {
+            CFG.blur_widget = 0;
+        }
+    }
     CFG.btn_opa_filled = UI_BTN_OPA_FILLED;
     CFG.btn_opa_subtle = UI_BTN_OPA_SUBTLE;
     CFG.btn_opa_outline = UI_BTN_OPA_OUTLINE;
@@ -131,6 +176,15 @@ static void tokens_init(int w, int h)
     /* printer page */
     CFG.pr_device_w_pct = UI_PRINTER_DEVICE_W_PCT;
     CFG.pr_thumb = (int)(m * UI_PRINTER_THUMB_RATIO);
+    int camera_inner_w = (int)((((float)w - 2.0f * CFG.pad) *
+                                (UI_PRINTER_DEVICE_W_PCT / 100.0f)) - 2.0f * CFG.pad_sm);
+    if (camera_inner_w >= 480) {
+        CFG.pr_camera_w = 480;
+        CFG.pr_camera_h = 270;
+    } else {
+        CFG.pr_camera_w = 320;
+        CFG.pr_camera_h = 180;
+    }
     CFG.pr_temp_row_h = (int)(h * UI_PRINTER_TEMP_ROW_RATIO);
     CFG.pr_shortcut_row_h = (int)(h * UI_PRINTER_SHORTCUT_ROW_RATIO);
     CFG.pr_btn_sm = (int)(h * UI_PRINTER_BTN_SM_RATIO);
@@ -153,6 +207,25 @@ static void tokens_init(int w, int h)
     CFG.pet_ant_len = CFG.pet_head / UI_AI_PET_ANT_LEN_DIV;
     CFG.pet_ant_dot = CFG.pet_head / UI_AI_PET_ANT_DOT_DIV;
     CFG.pet_box = (int)((float)CFG.pet_head * UI_AI_PET_BOX_SCALE);
+
+    /* smart home page */
+    CFG.home_tile_w_pct = UI_HOME_TILE_W_PCT;
+    CFG.home_tile_h = ratio_px(UI_HOME_TILE_H_RATIO, h, CFG.btn_h);
+    CFG.home_switch_w = ratio_px(UI_HOME_SWITCH_W_RATIO, m, 28);
+    CFG.home_switch_h = ratio_px(UI_HOME_SWITCH_H_RATIO, m, 14);
+    CFG.home_light_w_pct = UI_HOME_LIGHT_TILE_W_PCT;
+    CFG.home_light_h = ratio_px(UI_HOME_LIGHT_TILE_H_RATIO, h, CFG.btn_h);
+    CFG.home_light_slider_h = ratio_px(UI_HOME_LIGHT_SLIDER_H_RATIO, h, CFG.slider_h);
+    CFG.home_light_value_w = ratio_px(UI_HOME_LIGHT_VALUE_W_RATIO, m, CFG.btn_h);
+    CFG.home_light_on_border_opa = UI_HOME_LIGHT_ON_BORDER_OPA;
+    CFG.home_orb = ratio_px(UI_HOME_ORB_RATIO, h, 48);
+    CFG.icon_well = ratio_px(UI_ICON_WELL_RATIO, m, 26);
+    CFG.glow_w = ratio_px(UI_GLOW_RATIO, m, 8);
+    CFG.glow_opa = UI_GLOW_OPA;
+    CFG.pr_dpad_size = ratio_px(UI_PRINTER_DPAD_SIZE_RATIO, m, 150);
+    CFG.pr_dpad_btn = ratio_px(UI_PRINTER_DPAD_BTN_RATIO, m, 44);
+    CFG.card_active_opa = UI_CARD_ACTIVE_OPA;
+    CFG.card_active_border_opa = UI_CARD_ACTIVE_BORDER_OPA;
 
     /* palette */
     CFG.bg = lv_color_hex(UI_COLOR_BG);
@@ -180,7 +253,11 @@ static void tokens_init(int w, int h)
     lv_font_t *title = load_font(px_title);
     lv_font_t *small = load_font(px_small);
     lv_font_t *num = load_font(px_num);
-    lv_font_t *big = load_font(px_big);
+    /* The clock uses Monaspace (the general CJK font is not a good match
+     * for large monospaced digits).  Fall back to the normal font if the
+     * Monaspace asset is missing. */
+    lv_font_t *big = load_mono_font(px_big);
+    if (!big) big = load_font(px_big);
     CFG.font = body ? body : &lv_font_source_han_sans_sc_16_cjk;
     CFG.font_title = title ? title : &lv_font_source_han_sans_sc_16_cjk;
     CFG.font_small = small ? small : &lv_font_source_han_sans_sc_14_cjk;

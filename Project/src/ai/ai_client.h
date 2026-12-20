@@ -18,6 +18,13 @@ typedef void (*ai_client_tts_cb_t)(bool ok, const uint8_t *data, size_t len);
 /* Bridge base url: config/ai.json "bridge" if set, else HOMECTL_BRIDGE. */
 const char *ai_client_url(void);
 
+/* Generic bridge request used by other services in ai/ (for example the HA
+ * entity cache). Runs synchronously on the calling worker thread.
+ * out is malloc'd and must be freed by the caller; max_body caps the response. */
+bool ai_client_http(const char *method, const char *path, const char *content_type,
+                    const void *body, size_t body_len, uint8_t **out, size_t *out_len,
+                    size_t max_body);
+
 bool ai_client_ask(const char *text, ai_client_cb_t cb);
 bool ai_client_listen(const void *wav, size_t len, ai_client_cb_t cb);
 bool ai_client_weather(ai_client_cb_t cb); /* cb.reply = raw /weather JSON */

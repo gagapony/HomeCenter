@@ -1,0 +1,13 @@
+diff --git a/src/drivers/opengles/lv_opengles_egl.c b/src/drivers/opengles/lv_opengles_egl.c
+index 03af3b6..4fa82ce 100644
+--- a/src/drivers/opengles/lv_opengles_egl.c
++++ b/src/drivers/opengles/lv_opengles_egl.c
+@@ -164,7 +164,7 @@ size_t lv_opengles_egl_display_select_config(lv_display_t * display, const lv_eg
+         const lv_egl_config_t * config = &configs[i];
+         const bool resolution_matches = config->max_width >= target_w && config->max_height >= target_h;
+         const bool is_nanovg_compatible = (config->renderable_type & EGL_OPENGL_ES2_BIT) != 0 &&
+-                                          config->stencil == 8 && config->samples == 4;
++                                          config->stencil == 8 && config->samples == 0;
+         const bool is_window = (config->surface_type & EGL_WINDOW_BIT) != 0;
+         const bool is_compatible_with_draw_unit = is_nanovg_compatible || !LV_USE_DRAW_NANOVG;
+ 

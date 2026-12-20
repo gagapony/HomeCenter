@@ -2,8 +2,8 @@
  *
  * Damage rectangles from hal/screen are accumulated, and once per loop
  * iteration the union of them is copied into a staging buffer. A background
- * thread streams those rectangles to the one connected browser and pushes its
- * touch events into hal/input.
+ * thread broadcasts frames. Each viewer has a dedicated input reader so
+ * RGA work, HTTP requests and slow video writes cannot stall touch reads.
  *
  *   server -> browser: [u8 1][u16 x][u16 y][u16 w][u16 h][w*h rgb565 LE]
  *   browser -> server: [u8 1][u16 x][u16 y][u8 pressed]
@@ -16,9 +16,11 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "config/config.h"
@@ -29,9 +31,30 @@
 #include "output/web/http.h"
 #include "output/web/ws.h"
 
+#ifndef HOMECTL_GPU
+#define HOMECTL_GPU 0
+#endif
+
+#if HOMECTL_GPU
+#include "output/web/gpu_mirror.h"
+#endif
+
 #define PKT_HDR 9
 #define RX_MAX 4096
 #define MAX_VIEWERS 4 /* several tabs / screens can watch at once */
+#define GPU_MIRROR_INTERVAL_MS 100
+
+static uint32_t mirror_interval_ms = GPU_MIRROR_INTERVAL_MS;
+
+typedef struct {
+    pthread_t thread;
+    pthread_mutex_t tx;
+    atomic_bool done;
+    int fd, x, y;
+} reader_t;
+
+static pthread_mutex_t pointer_mu = PTHREAD_MUTEX_INITIALIZER;
+static reader_t *owner;
 
 static struct {
     output_cfg_t cfg;
@@ -44,9 +67,17 @@ static struct {
     uint16_t *stage; /* browser-facing snapshot */
     uint8_t *tx;     /* packet being sent: PKT_HDR + w*h*2 */
     bool want_full;
+    int sw, sh;      /* stream size (may differ from the logical UI on GPU) */
+
+#if HOMECTL_GPU
+    gpu_mirror_t *mirror;
+    bool gpu;
+    bool have_frame;
+#endif
 
     int client[MAX_VIEWERS]; /* websocket fds, -1 = free slot */
-    volatile int stop;
+    reader_t readers[MAX_VIEWERS];
+    atomic_bool stop;
     pthread_t thread;
     bool threaded;
 } W = {.client = {-1, -1, -1, -1}};
@@ -69,9 +100,22 @@ static void area_union(lv_area_t *dst, const lv_area_t *a, const lv_area_t *b)
 static void drop_viewer(int i)
 {
     if (i >= 0 && i < MAX_VIEWERS && W.client[i] >= 0) {
+        reader_t *r = &W.readers[i];
+        shutdown(r->fd, SHUT_RDWR);
+        pthread_join(r->thread, NULL);
+        pthread_mutex_destroy(&r->tx);
         close(W.client[i]);
         W.client[i] = -1;
     }
+}
+
+static int send_video(int i, size_t len)
+{
+    reader_t *r = &W.readers[i];
+    pthread_mutex_lock(&r->tx);
+    int rc = ws_send_binary(r->fd, W.tx, len);
+    pthread_mutex_unlock(&r->tx);
+    return rc;
 }
 
 static int viewer_count(void)
@@ -86,6 +130,9 @@ static int viewer_count(void)
 
 static void web_damage(const lv_area_t *area)
 {
+#if HOMECTL_GPU
+    if (W.gpu) return;
+#endif
     if (!W.stage) return;
     pthread_mutex_lock(&W.mu);
     if (W.pend_any) area_union(&W.pend, &W.pend, area);
@@ -98,6 +145,9 @@ static void web_damage(const lv_area_t *area)
 
 static void web_tick(void)
 {
+#if HOMECTL_GPU
+    if (W.gpu) return;
+#endif
     if (!W.stage) return;
     const uint16_t *fb = screen_fb();
     pthread_mutex_lock(&W.mu);
@@ -118,6 +168,9 @@ static void web_tick(void)
 
 static bool web_wants_full_refresh(void)
 {
+#if HOMECTL_GPU
+    if (W.gpu) return false;
+#endif
     if (!W.stage) return false;
     pthread_mutex_lock(&W.mu);
     bool v = W.want_full;
@@ -158,25 +211,106 @@ static void push_frame(void)
      * packet, so a viewer that cannot keep up drops out (and reconnects). */
     size_t len = (size_t)PKT_HDR + (size_t)fw * fh * 2;
     for (int i = 0; i < MAX_VIEWERS; i++)
-        if (W.client[i] >= 0 && ws_send_binary(W.client[i], W.tx, len)) drop_viewer(i);
+        if (W.client[i] >= 0 && send_video(i, len)) drop_viewer(i);
 }
 
-static void on_ws_data(const uint8_t *p, size_t n)
+#if HOMECTL_GPU
+static uint64_t monotonic_ms(void)
 {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
+/* Capture one complete logical frame through the RGA mirror.  Returns true
+ * when a frame was successfully captured; a full packet is only sent when
+ * it differs from the previous one, unless `force` is set (new viewer). */
+static bool gpu_push_frame(bool force)
+{
+    if (!W.mirror || !viewer_count()) return false;
+    if (!gpu_mirror_capture(W.mirror, W.stage, W.sw, W.sh)) return false;
+
+    size_t payload = (size_t)W.sw * W.sh * 2;
+    if (!force && W.have_frame && memcmp(W.tx + PKT_HDR, W.stage, payload) == 0) return true;
+
+    uint8_t *p = W.tx;
+    p[0] = 1;
+    put16(p + 1, 0);
+    put16(p + 3, 0);
+    put16(p + 5, W.sw);
+    put16(p + 7, W.sh);
+    memcpy(p + PKT_HDR, W.stage, payload);
+    W.have_frame = true;
+
+    for (int i = 0; i < MAX_VIEWERS; i++)
+        if (W.client[i] >= 0 && send_video(i, PKT_HDR + payload)) drop_viewer(i);
+    return true;
+}
+#endif
+
+static void on_ws_data(void *ctx, const uint8_t *p, size_t n, bool ping)
+{
+    reader_t *r = ctx;
+    if (ping) {
+        pthread_mutex_lock(&r->tx);
+        if (ws_send_pong(r->fd, p, n)) shutdown(r->fd, SHUT_RDWR);
+        pthread_mutex_unlock(&r->tx);
+        return;
+    }
     if (n < 6 || p[0] != 1) return;
     int x = get16(p + 1), y = get16(p + 3);
     bool pressed = p[5] != 0;
+    /* The browser talks in stream pixels.  On the GPU mirror the stream may
+     * be a scaled proxy of the logical LVGL display. */
+    if (W.sw > 0 && W.sh > 0 && (W.sw != W.cfg.w || W.sh != W.cfg.h)) {
+        x = x * W.cfg.w / W.sw;
+        y = y * W.cfg.h / W.sh;
+    }
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if (x >= W.cfg.w) x = W.cfg.w - 1;
     if (y >= W.cfg.h) y = W.cfg.h - 1;
-    input_push(x, y, pressed);
+    /* One logical pointer: another viewer cannot release this gesture. */
+    pthread_mutex_lock(&pointer_mu);
+    if (!owner && pressed) owner = r;
+    if (owner == r) {
+        r->x = x;
+        r->y = y;
+        input_push(x, y, pressed);
+        if (!pressed) owner = NULL;
+    }
+    pthread_mutex_unlock(&pointer_mu);
+}
+
+static void *read_pointer(void *arg)
+{
+    reader_t *r = arg;
+    uint8_t buf[1024];
+    size_t used = 0;
+    bool closed = false;
+    while (!closed && used < sizeof(buf)) {
+        ssize_t n = recv(r->fd, buf + used, sizeof(buf) - used, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        used += (size_t)n;
+        size_t consumed = ws_consume(buf, used, r, on_ws_data, &closed);
+        used -= consumed;
+        if (used) memmove(buf, buf + consumed, used);
+    }
+    pthread_mutex_lock(&pointer_mu);
+    if (owner == r) {
+        input_push(r->x, r->y, false);
+        owner = NULL;
+    }
+    pthread_mutex_unlock(&pointer_mu);
+    r->done = true;
+    return NULL;
 }
 
 static void add_viewer(int fd)
 {
     char hello[64];
-    snprintf(hello, sizeof(hello), "{\"w\":%d,\"h\":%d}", W.cfg.w, W.cfg.h);
+    snprintf(hello, sizeof(hello), "{\"w\":%d,\"h\":%d}", W.sw, W.sh);
     if (ws_send_text(fd, hello)) {
         close(fd);
         return;
@@ -193,6 +327,21 @@ static void add_viewer(int fd)
     if (slot < 0) { /* all slots taken: recycle the oldest */
         slot = 0;
         drop_viewer(0);
+    }
+    reader_t *r = &W.readers[slot];
+    r->fd = fd;
+    r->done = false;
+    /* Clear the HTTP request timeout: idle viewers are normal. */
+    struct timeval idle = {0};
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof(idle)) ||
+        pthread_mutex_init(&r->tx, NULL)) {
+        close(fd);
+        return;
+    }
+    if (pthread_create(&r->thread, NULL, read_pointer, r)) {
+        pthread_mutex_destroy(&r->tx);
+        close(fd);
+        return;
     }
     W.client[slot] = fd;
 
@@ -273,44 +422,40 @@ static void *server_thread(void *arg)
         close(lfd);
         return NULL;
     }
-    printf("[web] http://0.0.0.0:%d/  (%dx%d)\n", W.cfg.port, W.cfg.w, W.cfg.h);
+    printf("[web] http://0.0.0.0:%d/  (%dx%d)\n", W.cfg.port, W.sw, W.sh);
     fflush(stdout);
 
+#if HOMECTL_GPU
+    uint64_t next_gpu_capture = 0;
+#endif
     while (!W.stop) {
-        push_frame();
-
-        struct pollfd pfd[1 + MAX_VIEWERS];
-        int slot[1 + MAX_VIEWERS];
-        int nf = 0;
-        pfd[nf].fd = lfd;
-        pfd[nf].events = POLLIN;
-        nf++;
-        for (int i = 0; i < MAX_VIEWERS; i++) {
-            if (W.client[i] < 0) continue;
-            slot[nf] = i;
-            pfd[nf].fd = W.client[i];
-            pfd[nf].events = POLLIN;
-            nf++;
+#if HOMECTL_GPU
+        if (W.gpu) {
+            uint64_t now = monotonic_ms();
+            bool force;
+            pthread_mutex_lock(&W.mu);
+            force = W.want_full;
+            pthread_mutex_unlock(&W.mu);
+            if (W.mirror && viewer_count() && (force || now >= next_gpu_capture)) {
+                if (gpu_push_frame(force) && force) {
+                    pthread_mutex_lock(&W.mu);
+                    W.want_full = false;
+                    pthread_mutex_unlock(&W.mu);
+                }
+                next_gpu_capture = now + mirror_interval_ms;
+            }
+        } else
+#endif
+        {
+            push_frame();
         }
-        if (poll(pfd, (nfds_t)nf, 4) <= 0) continue;
 
-        if (pfd[0].revents & POLLIN) {
+        for (int i = 0; i < MAX_VIEWERS; i++)
+            if (W.client[i] >= 0 && W.readers[i].done) drop_viewer(i);
+        struct pollfd listener = {.fd = lfd, .events = POLLIN};
+        if (poll(&listener, 1, 4) > 0 && (listener.revents & POLLIN)) {
             int cfd = accept(lfd, NULL, NULL);
             if (cfd >= 0) handle_connection(cfd);
-        }
-        for (int k = 1; k < nf; k++) {
-            if (!(pfd[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-            int ci = slot[k];
-            if (W.client[ci] < 0) continue;
-            uint8_t buf[1024];
-            ssize_t n = recv(W.client[ci], buf, sizeof(buf), 0);
-            if (n <= 0) {
-                drop_viewer(ci);
-            } else {
-                bool closed = false;
-                ws_consume(buf, (size_t)n, W.client[ci], on_ws_data, &closed);
-                if (closed) drop_viewer(ci);
-            }
         }
     }
     for (int i = 0; i < MAX_VIEWERS; i++) drop_viewer(i);
@@ -320,10 +465,17 @@ static void *server_thread(void *arg)
 
 static void web_shutdown(void)
 {
-    if (!W.threaded) return;
-    W.stop = 1;
-    pthread_join(W.thread, NULL);
-    W.threaded = false;
+    if (W.threaded) {
+        W.stop = 1;
+        pthread_join(W.thread, NULL);
+        W.threaded = false;
+    }
+#if HOMECTL_GPU
+    if (W.mirror) {
+        gpu_mirror_close(W.mirror);
+        W.mirror = NULL;
+    }
+#endif
 }
 
 static const screen_output_t web_output = {
@@ -339,8 +491,38 @@ const screen_output_t *output_web_create(const output_cfg_t *cfg)
     if (!cfg || cfg->port <= 0) return output_none_create(cfg); /* disabled */
 
     W.cfg = *cfg;
-    W.stage = malloc((size_t)cfg->w * cfg->h * 2);
-    W.tx = malloc((size_t)cfg->w * cfg->h * 2 + PKT_HDR);
+    if (getenv("HOMECTL_MIRROR_MS")) {
+        unsigned long ms = strtoul(getenv("HOMECTL_MIRROR_MS"), NULL, 10);
+        if (ms >= 100 && ms <= 60000) mirror_interval_ms = (uint32_t)ms;
+    }
+    W.sw = cfg->w;
+    W.sh = cfg->h;
+#if HOMECTL_GPU
+    W.gpu = screen_uses_gpu();
+    if (W.gpu) {
+        W.sw = screen_w();
+        W.sh = screen_h();
+        /* Raw RGB565: half dimensions at 10 Hz cost ~37 Mbit/s at 720p.
+         * Keep the panel native and let RGA downscale only the web stream. */
+        int pct = 50;
+        if (getenv("HOMECTL_MIRROR_SCALE")) pct = atoi(getenv("HOMECTL_MIRROR_SCALE"));
+        if (pct >= 25 && pct <= 100) {
+            W.sw = screen_w() * pct / 100;
+            W.sh = screen_h() * pct / 100;
+        }
+        W.mirror = gpu_mirror_open(screen_w(), screen_h(), screen_gpu_rotation());
+        if (!W.mirror)
+            fprintf(stderr, "[web] GPU mirror is unavailable; browser will get no video\n");
+        W.have_frame = false;
+        W.want_full = false;
+    }
+#endif
+    if (W.sw <= 0 || W.sh <= 0) {
+        W.sw = cfg->w;
+        W.sh = cfg->h;
+    }
+    W.stage = malloc((size_t)W.sw * W.sh * 2);
+    W.tx = malloc((size_t)W.sw * W.sh * 2 + PKT_HDR);
     if (!W.stage || !W.tx) abort();
     pthread_mutex_init(&W.mu, NULL);
     for (int i = 0; i < MAX_VIEWERS; i++) W.client[i] = -1;
@@ -350,6 +532,12 @@ const screen_output_t *output_web_create(const output_cfg_t *cfg)
         free(W.stage);
         free(W.tx);
         W.stage = NULL;
+#if HOMECTL_GPU
+        if (W.mirror) {
+            gpu_mirror_close(W.mirror);
+            W.mirror = NULL;
+        }
+#endif
         return output_none_create(cfg);
     }
     W.threaded = true;

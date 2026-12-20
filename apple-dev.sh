@@ -23,7 +23,7 @@ BRIDGE_PORT=${BRIDGE_PORT:-8787}
 DEV_CONTAINER=homectl-dev
 DEV_IMAGE=homectl-dev:latest
 BRIDGE_CONTAINER=homectl-bridge
-BRIDGE_IMAGE=python:3.12-slim
+BRIDGE_IMAGE=homectl-bridge:latest
 DEV_MEMORY=${DEV_MEMORY:-2G}
 BUILD_MEMORY=${BUILD_MEMORY:-4G}
 
@@ -153,10 +153,21 @@ host_ip() {
     printf 'localhost'
 }
 
+build_bridge_image() {
+    echo "Building $BRIDGE_IMAGE (Python bridge runtime + paho-mqtt + Pillow)..."
+    container build --arch arm64 --target bridge --tag "$BRIDGE_IMAGE" \
+        --file Project/docker/Dockerfile --memory "$BUILD_MEMORY" Project
+}
+
+bridge_image_exists() {
+    container image list --quiet 2>/dev/null | grep -qx "$BRIDGE_IMAGE"
+}
+
 start_bridge() {
     if container_exists "$BRIDGE_CONTAINER"; then
         container_running "$BRIDGE_CONTAINER" || container start "$BRIDGE_CONTAINER"
     else
+        bridge_image_exists || build_bridge_image
         write_bridge_env
         container run -d --name "$BRIDGE_CONTAINER" \
             --label homectl.role=bridge \

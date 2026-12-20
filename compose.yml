@@ -45,7 +45,11 @@ services:
   # 小禾 bridge（可选）：docker compose --profile ai up -d --build bridge
   bridge:
     profiles: ["ai"]
-    image: python:3.12-slim
+    image: homectl-bridge
+    build:
+      context: ./Project
+      dockerfile: docker/Dockerfile
+      target: bridge
     working_dir: /work
     command: ["python3", "services/bridge/bridge.py"]
     volumes:

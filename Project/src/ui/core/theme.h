@@ -46,10 +46,14 @@ typedef struct {
 
     /* page tokens */
     int pr_device_w_pct, pr_thumb, pr_temp_row_h, pr_shortcut_row_h;
+    int pr_camera_w, pr_camera_h;
     int pr_btn_sm, pr_btn_xs, pr_control_btn_h, pr_device_dot;
     int ai_pet_col_pct, ai_voice_bar_h, ai_state_dot;
     int pet_head, pet_eye_w, pet_eye_h, pet_eye_dx, pet_eye_dy, pet_mouth_w, pet_mouth_y;
     int pet_ant_w, pet_ant_len, pet_ant_dot, pet_box;
+
+    /* home device grid */
+    int home_tile_w_pct, home_tile_h, home_switch_w, home_switch_h;
 
     /* colours */
     lv_color_t bg, card_bg, panel_bg, card_hi, track;
@@ -58,6 +62,19 @@ typedef struct {
 
     /* fonts */
     const lv_font_t *font, *font_title, *font_small, *font_num, *font_big;
+
+    /* appended after the original ABI fields so old native plugins still line
+     * up; new light-card tokens live here. */
+    int home_light_w_pct, home_light_h, home_light_slider_h;
+    int home_light_value_w;
+    lv_opa_t home_light_on_border_opa;
+    int glow_w;             /* accent glow radius for primary controls */
+    lv_opa_t glow_opa;      /* accent glow opacity */
+
+    /* card-style controls (appended to keep the plugin ABI stable) */
+    int home_orb, icon_well;
+    int pr_dpad_size, pr_dpad_btn;
+    lv_opa_t card_active_opa, card_active_border_opa;
 } ui_cfg_t;
 
 extern ui_cfg_t CFG;

@@ -6,14 +6,27 @@
 #include "ui/core/widgets.h"
 
 static lv_obj_t *sheet;
+static ui_sheet_close_cb_t close_cb;
+static void *close_user;
 
 bool ui_sheet_visible(void) { return sheet != NULL; }
+
+void ui_sheet_set_close_cb(ui_sheet_close_cb_t cb, void *user_data)
+{
+    close_cb = cb;
+    close_user = user_data;
+}
 
 void ui_sheet_close(void)
 {
     if (!sheet) return;
+    ui_sheet_close_cb_t cb = close_cb;
+    void *user = close_user;
+    close_cb = NULL;
+    close_user = NULL;
     lv_obj_delete(sheet);
     sheet = NULL;
+    if (cb) cb(user);
 }
 
 static void sheet_close_cb(lv_event_t *e) { ui_sheet_close(); }
@@ -21,6 +34,8 @@ static void sheet_close_cb(lv_event_t *e) { ui_sheet_close(); }
 bool ui_sheet_open(const char *title, void (*build)(lv_obj_t *parent))
 {
     if (sheet) return false;
+    close_cb = NULL;
+    close_user = NULL;
 
     lv_obj_t *back = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(back);
@@ -35,6 +50,7 @@ bool ui_sheet_open(const char *title, void (*build)(lv_obj_t *parent))
     lv_obj_set_size(panel, lv_pct(CFG.sheet_w_pct), lv_pct(CFG.sheet_h_pct));
     lv_obj_center(panel);
     ui_glass_surface(panel, UI_GLASS_DISPLAY, CFG.radius);
+    lv_obj_set_style_bg_opa(panel, UI_SHEET_OPA, 0);
     ui_glass_shadow(panel, CFG.card_shadow_w);
     lv_obj_set_style_pad_all(panel, CFG.pad, 0);
     lv_obj_set_scrollable(panel, false);
@@ -53,7 +69,7 @@ bool ui_sheet_open(const char *title, void (*build)(lv_obj_t *parent))
     ui_label(head, title, CFG.font_title, CFG.text);
     lv_obj_t *close = lv_button_create(head);
     lv_obj_set_size(close, CFG.sheet_close, CFG.sheet_close);
-    ui_glass_fill(close, CFG.glass_widget, CFG.btn_opa_subtle, CFG.radius_xs);
+    ui_glass_fill(close, CFG.glass_widget, CFG.btn_opa_subtle, LV_RADIUS_CIRCLE);
     lv_obj_set_style_bg_opa(close, CFG.btn_opa_pressed, LV_STATE_PRESSED);
     lv_obj_add_event_cb(close, sheet_close_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *x = lv_label_create(close);

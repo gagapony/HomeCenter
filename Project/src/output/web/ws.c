@@ -94,7 +94,12 @@ int ws_accept(int fd, const char *req)
     return write_all(fd, hdr, (size_t)m);
 }
 
-size_t ws_consume(const uint8_t *b, size_t n, int fd, ws_data_fn on_data, bool *closed)
+int ws_send_pong(int fd, const uint8_t *data, size_t len)
+{
+    return send_frame(fd, 0xA, data, len);
+}
+
+size_t ws_consume(const uint8_t *b, size_t n, void *ctx, ws_data_fn on_data, bool *closed)
 {
     size_t off = 0;
     while (n - off >= 2) {
@@ -114,20 +119,19 @@ size_t ws_consume(const uint8_t *b, size_t n, int fd, ws_data_fn on_data, bool *
         }
         size_t mask_off = off + hl;
         if (masked) hl += 4;
+        uint8_t tmp[125];
+        if (len > sizeof(tmp)) {
+            *closed = true;
+            return n;
+        }
         if (n - off < hl + len) return off;
-
-        uint8_t tmp[64];
         const uint8_t *payload = b + off + hl;
         if (masked) {
-            /* touch packets are tiny; anything bigger is not ours */
-            if (len > sizeof(tmp)) return n;
             for (uint64_t i = 0; i < len; i++) tmp[i] = payload[i] ^ b[mask_off + (i & 3)];
             payload = tmp;
         }
-        if (opcode == 0x1 || opcode == 0x2) {
-            if (on_data) on_data(payload, (size_t)len);
-        } else if (opcode == 0x9) {
-            send_frame(fd, 0xA, payload, (size_t)len); /* ping -> pong */
+        if (opcode == 0x1 || opcode == 0x2 || opcode == 0x9) {
+            if (on_data) on_data(ctx, payload, (size_t)len, opcode == 0x9);
         } else if (opcode == 0x8) {
             *closed = true;
             return n;

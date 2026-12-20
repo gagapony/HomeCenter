@@ -23,12 +23,27 @@ typedef struct screen_output {
     void (*shutdown)(void);
 } screen_output_t;
 
-void screen_init(int w, int h);
+/* Display backend selection.  gpu is only honoured in builds that contain the
+ * Mali/NanoVG DRM backend; rotate is the clockwise content rotation
+ * (0/90/180/270, -1 = infer from the native panel mode). */
+typedef struct {
+    int w, h;
+    bool gpu;
+    int rotate;
+} screen_opts_t;
+
+bool screen_init(const screen_opts_t *opts);
 void screen_set_output(const screen_output_t *out);
 void screen_invalidate_all(void);
+
+/* True when the display is being driven directly by the GPU/DRM backend. */
+bool screen_uses_gpu(void);
+/* Resolved clockwise content rotation of the GPU backend, 0 otherwise. */
+int screen_gpu_rotation(void);
 
 uint16_t *screen_fb(void);
 int screen_w(void);
 int screen_h(void);
+uint32_t screen_frame_count(void);
 
 #endif

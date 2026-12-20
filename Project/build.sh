@@ -91,6 +91,22 @@ configure() { # arch [noweb]
     cmake --build "$build_dir" -j "$JOBS"
 }
 
+configure_soft() { # host software simulation (no DRM/GPU), e.g. the dev container
+    local arch=$1
+    local build_dir="build/${arch}-soft"
+    local toolchain
+    toolchain=$(toolchain_for "$arch") || die "unsupported architecture: $arch"
+    [ -f "$toolchain" ] || die "missing toolchain file: $toolchain"
+    check_build_dir "$build_dir" "$arch" "$toolchain"
+    echo "== configure $arch (software simulation) -> $build_dir"
+    cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DHOMECTL_GPU=OFF
+    local configured_arch
+    configured_arch=$(sed -n 's/^HOMECTL_TARGET_ARCH:STRING=//p' "$build_dir/CMakeCache.txt" | head -n 1)
+    [ "$configured_arch" = "$arch" ] || die "configured architecture '${configured_arch:-none}' does not match requested '$arch'"
+    cmake --build "$build_dir" -j "$JOBS"
+}
+
 qemu_for() {
     case "$1" in
     x86_64) printf 'qemu-x86_64-static' ;;
@@ -224,6 +240,13 @@ package)
 run)
     arch=$(host_arch)
     [ "$arch" != "unknown" ] || die "unsupported host architecture: $(uname -m)"
+    if [ "$arch" = aarch64 ] && [ ! -e /dev/dri/card0 ]; then
+        # A GPU build falls back to a flat fullscreen slide (LVGL's matrix path
+        # needs the Mali backend). Use the software-NanoVG-off build so the
+        # simulator shows the same two-card scaled deck as the board.
+        configure_soft "$arch"
+        HOMECTL_BLUR=off exec "./build/${arch}-soft/homectl" --port "$PORT" "$@"
+    fi
     configure "$arch"
     exec "./build/$arch/homectl" --port "$PORT" "$@"
     ;;
@@ -231,6 +254,12 @@ run)
 run-bg)
     arch=$(host_arch)
     [ "$arch" != "unknown" ] || die "unsupported host architecture: $(uname -m)"
+    if [ "$arch" = aarch64 ] && [ ! -e /dev/dri/card0 ]; then
+        configure_soft "$arch"
+        HOMECTL_BLUR=off nohup "./build/${arch}-soft/homectl" --port "$PORT" "$@" >>build/run.log 2>&1 &
+        echo "started (pid $!), log: build/run.log"
+        exit 0
+    fi
     configure "$arch"
     nohup "./build/$arch/homectl" --port "$PORT" "$@" >>build/run.log 2>&1 &
     echo "started (pid $!), log: build/run.log"

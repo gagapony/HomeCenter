@@ -1,4 +1,10 @@
 {
   "title": "AI 助手",
-  "subtitle": "小禾小禾"
+  "subtitle": "小禾小禾",
+  "pet": "pet.png",
+  "pet_blink": "pet-blink.png",
+  "pet_greet": "pet-greet.png",
+  "pet_listening": "pet-listening.png",
+  "pet_thinking": "pet-thinking.png",
+  "pet_speaking": "pet-speaking.png"
 }

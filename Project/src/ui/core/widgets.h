@@ -14,6 +14,8 @@
 lv_obj_t *ui_panel(lv_obj_t *parent);
 /* Glass card on a page: frosted surface + padding. */
 lv_obj_t *ui_card(lv_obj_t *parent, int pad);
+/* Highlight a card as active (matte accent/glass blend + accent rim). */
+void ui_card_set_active(lv_obj_t *card, bool active);
 lv_obj_t *ui_row(lv_obj_t *parent, int gap);
 lv_obj_t *ui_col(lv_obj_t *parent, int gap);
 

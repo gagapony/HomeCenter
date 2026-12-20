@@ -13,6 +13,7 @@
 #include <strings.h>
 
 #include "hal/fs.h"
+#include "hal/screen.h"
 #include "src/libs/lodepng/lodepng.h"
 #include "src/libs/tjpgd/tjpgd.h"
 #include "ui/core/glass.h"
@@ -29,6 +30,7 @@ static lv_image_dsc_t wallpaper_dsc;
 static uint8_t *wallpaper_rgb;     /* jpeg: raw RGB888 pixels */
 static lv_draw_buf_t *wallpaper_buf; /* png: lvgl's bundled lodepng returns a draw_buf */
 static char wanted_path[WALLPAPER_PATH_MAX];
+static uint32_t wallpaper_gen;
 
 /* ------------------------------------------------------------- decoders --- */
 
@@ -170,8 +172,37 @@ static bool decode_wallpaper(const char *path)
 
 /* ------------------------------------------------------------- loading --- */
 
+/* Composite the two constant veils once, not on every GPU frame. Both
+ * decoded formats use BGR byte order. Flatten PNG alpha over the fallback. */
+static lv_color_t tint_pixel(lv_color_t c)
+{
+    c = lv_color_mix(lv_color_hex(UI_COLOR_SHADOW), c, CFG.wallpaper_dim);
+    return lv_color_mix(CFG.glass_display, c, CFG.opa_display);
+}
+
+static void tint_wallpaper(void)
+{
+    uint8_t *data = wallpaper_rgb ? wallpaper_rgb : wallpaper_buf->data;
+    int step = wallpaper_rgb ? 3 : 4;
+    for (uint32_t y = 0; y < wallpaper_dsc.header.h; y++) {
+        uint8_t *px = data + (size_t)y * wallpaper_dsc.header.stride;
+        for (uint32_t x = 0; x < wallpaper_dsc.header.w; x++, px += step) {
+            lv_color_t c = lv_color_make(px[2], px[1], px[0]);
+            if (step == 4) {
+                c = lv_color_mix(c, CFG.bg, px[3]);
+                px[3] = 255;
+            }
+            c = tint_pixel(c);
+            px[0] = c.blue;
+            px[1] = c.green;
+            px[2] = c.red;
+        }
+    }
+}
+
 static void load_wallpaper(void)
 {
+    wallpaper_gen++;
     if (img) {
         lv_obj_delete(img);
         img = NULL;
@@ -192,6 +223,10 @@ static void load_wallpaper(void)
         return;
     }
 
+    if (CFG.blur_display == 0) {
+        tint_wallpaper();
+        lv_obj_set_style_bg_opa(layer, LV_OPA_TRANSP, 0);
+    }
     img = lv_image_create(layer);
     lv_obj_remove_style_all(img);
     lv_obj_set_size(img, CFG.w, CFG.h);
@@ -209,6 +244,13 @@ void background_set_path(const char *path)
     if (layer) load_wallpaper();
 }
 
+const lv_image_dsc_t *background_wallpaper_src(void)
+{
+    return (wallpaper_rgb || wallpaper_buf) ? &wallpaper_dsc : NULL;
+}
+
+uint32_t background_wallpaper_generation(void) { return wallpaper_gen; }
+
 void background_init(const char *path)
 {
     snprintf(wanted_path, sizeof(wanted_path), "%s", path ? path : "");
@@ -222,6 +264,11 @@ void background_init(const char *path)
     lv_obj_set_scrollable(layer, false);
     lv_obj_set_clickable(layer, false);
 
+    if (CFG.blur_display == 0) {
+        lv_obj_set_style_bg_color(layer, tint_pixel(CFG.bg), 0);
+        load_wallpaper();
+        return;
+    }
     /* dim veil over the wallpaper so text stays readable */
     lv_obj_t *dim = lv_obj_create(layer);
     lv_obj_remove_style_all(dim);
@@ -233,4 +280,15 @@ void background_init(const char *path)
     lv_obj_set_clickable(dim, false);
 
     load_wallpaper();
+
+}
+
+lv_obj_t *background_layer_obj(void)
+{
+    return layer;
+}
+
+void background_set_visible(bool visible)
+{
+    if (layer) lv_obj_set_hidden(layer, !visible);
 }
